@@ -55,3 +55,7 @@ x64
 cmake-build-*
 .idea
 */.DS_Store
+
+# build folders
+build/
+build-*/

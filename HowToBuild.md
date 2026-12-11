@@ -5,7 +5,7 @@ NOTE: There are usually many options to set up a development environment on each
  
 **Step #1. Install a C/C++ compiler and necessary tools.** Some compilers can be installed separately, but some compilers do come along with an IDE (Integrated Development Environment). We install the commonly used IDE if available on your operating system.
 
- - For Windows user, install [Microsoft Visual Studio](https://visualstudio.microsoft.com/) (NOT Visual Studio Code)   
+ - For Windows user, install [Microsoft Visual Studio](https://visualstudio.microsoft.com/) (NOT Visual Studio Code)   
  
  - For Mac users, install XCode from the Apple's App Store.
 
@@ -18,11 +18,13 @@ NOTE: There are usually many options to set up a development environment on each
      
        `sudo apt-get update`
      
-       `sudo apt-get install build-essential cmake-gui xorg-dev libglu1-mesa-dev mesa-utils`
+       `sudo apt-get install build-essential cmake xorg-dev libglu1-mesa-dev mesa-utils`
+
+Qt is not needed: ImGui, Easy3D and all other libraries are in the `code/3rd_party` folder.
 
 **Step #2. Build the software.** Choose **ONE** of the following (or whatever you are familiar with):
 
- - Option 1: Use any IDE that can directly handle CMakeLists files to open the `CMakeLists.txt` in the root directory of the software. Then you should have obtained a usable project and just build. I recommend using [CLion](https://www.jetbrains.com/clion/) or [QtCreator](https://www.qt.io/product).
+ - Option 1: Use any IDE that can directly handle CMakeLists files to open the `CMakeLists.txt` in the root directory of the software. Then you should have obtained a usable project and just build. I recommend using [CLion](https://www.jetbrains.com/clion/).
 
  - Option 2: Use CMake to generate project files for your IDE. Then load the project to your IDE and build. 
   
@@ -30,3 +32,4 @@ NOTE: There are usually many options to set up a development environment on each
  
 For more details, see [How to Build a CMake-Based Project](https://preshing.com/20170511/how-to-build-a-cmake-based-project/).
 
+**Step #3. Run the software.** The build puts the executable in `build/bin`. The program loads its shaders and its icons from the `resources` folder that the build copies next to the executable.

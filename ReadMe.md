@@ -20,20 +20,20 @@ Prebuilt executables (for **macOS**, **Linux**, and **Windows**) can be download
 
 ### Build from Source
 
-MVStudio depends on some third-party libraries and all dependencies (except for Qt) are included in the distribution. To build MVStudio, you need Qt, CMake, and of course, a compiler:
+MVStudio depends on some third-party libraries and all of them are included in the distribution. To build MVStudio, you need CMake and, of course, a compiler:
 
-- [Qt5](http://download.qt.io/archive/qt/)
 - [CMake](https://cmake.org/download/)
-- a compiler that supports `>= C++11`
+- a compiler that supports `>= C++14`
 
-MVStudio has been tested on macOS (Xcode >= 8), Windows (MSVC >=2015), and Linux (GCC >= 4.8, Clang >= 3.3). Machines 
-nowadays typically provide higher [supports](https://en.cppreference.com/w/cpp/compiler_support), so you should be able to build MVStudio on almost all platforms.
+The user interface uses [ImGui](https://github.com/ocornut/imgui) and the data structures and the rendering use [Easy3D](https://github.com/LiangliangNan/Easy3D). Both are included in the `3rd_party` folder, and no Qt is needed.
+
+MVStudio has been tested on macOS, Windows, and Linux. Machines nowadays typically provide higher [supports](https://en.cppreference.com/w/cpp/compiler_support), so you should be able to build MVStudio on almost all platforms.
 
 There are many options to build MVStudio. Choose one of the following (or whatever you are familiar with):
 
 - Option 1: Use any IDE that can directly handle CMakeLists files to open the `CMakeLists.txt` in the root directory of 
 MVStudio. Then you should have obtained a usable project and just build. I recommend using 
-[CLion](https://www.jetbrains.com/clion/) or [QtCreator](https://www.qt.io/product). For Windows users: your IDE must be set for `x64`.
+[CLion](https://www.jetbrains.com/clion/). For Windows users: your IDE must be set for `x64`.
   
 - Option 2: Use CMake to generate project files for your IDE. Then load the project to your IDE and build. For Windows users: your IDE must be set for `x64`.
   
@@ -63,13 +63,13 @@ Don't have any experience with C/C++ programming? Have a look at [How to build M
 ### How to use MVStudio
 
 * Create a project 
-  -  Goto menu _**File**_ -> _**New Project**_, choose a folder, fill in the project name, and _Save_ the project file. The folder you choose will contain all (intermediate) results after reconstruction.
-  - Goto menu _**File**_ -> _**Add Images**_, choose the folder containing the images. This can also be done by right-clicking the image panel (upper right corner of the program).
+  - Click **_New_** in the toolbar, choose a folder, fill in the project name, and _Save_ the project file. The folder you choose will contain all (intermediate) results after reconstruction.
+  - Click **_Images_** in the toolbar, choose the folder containing the images. The image list is in the side panel.
  
 * Reconstruction
-  - Menu _**Runconstruct**_ -> _**Image Matching**_
-  - Menu _**Runconstruct**_ -> _**Run Sparse (SfM)**_ and wait to see the sparse point cloud.
-  - Menu _**Runconstruct**_ -> _**Run Dense (MVS)**_ and wait to see the dense point cloud.
+  - Click **_Match_** in the toolbar.
+  - Click **_Sparse_** and wait to see the sparse point cloud.
+  - Click **_Dense_** and wait to see the dense point cloud.
 
 ---
 
