@@ -54,8 +54,8 @@ namespace icons {
 
 
     bool button(const char* id, const Icon& icon, const char* label, bool enabled) {
-        const float icon_size = 48.0f;
-        const float size = 72.0f;
+        const float icon_size = 32.0f;
+        const float size = 48.0f;
 
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size)) && enabled;

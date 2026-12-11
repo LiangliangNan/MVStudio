@@ -1296,7 +1296,7 @@ namespace sfm {
 
 #define MATCH_THRESHOLD 32
 #define MIN_SCORE 1.0e-1
-#define MIN_MATCHES 32
+#define MIN_MATCHES 80
 
 				if (num_matches <= MATCH_THRESHOLD) {
 					continue;
@@ -1487,12 +1487,6 @@ namespace sfm {
 
 				if (error > option_.projection_estimation_threshold) {
 					printf(" skipping point\n");
-					continue;
-				}
-
-				// A point that the two cameras see along the same ray has no reliable depth.
-				if (RAD2DEG(angle) < option_.ray_angle_threshold) {
-					printf(" skipping point (small angle)\n");
 					continue;
 				}
 			}
@@ -1773,24 +1767,12 @@ namespace sfm {
 
 	/* Set constraints on cameras */
 	void SfM::set_camera_constraints(int cam_idx, camera_params_t *params) {
-		const Camera &camera = image_data_[cam_idx].camera;
-		for (int i = 0; i < 7; ++i) {
-			params->constrained[i] = camera.constrained[i];
-			params->constraints[i] = camera.constraints[i];
-			params->weights[i] = camera.constraint_weights[i];
-		}
+
 	}
 
 
 	void SfM::set_focal_constraint(const ImageData &data, camera_params_t *params) {
-		if (option_.constrain_focal_weight <= 0.0 || data.init_focal <= 0.0)
-			return;
 
-		// Keep the focal length close to its initial value. Without this term each image
-		// is free to change the focal length, and the reconstructions drift apart.
-		params->constrained[6] = 1;
-		params->constraints[6] = data.init_focal;
-		params->weights[6] = option_.constrain_focal_weight;
 	}
 
 

@@ -215,7 +215,7 @@ private:
 
     // The areas of the user interface, in logical pixels. The scene keeps the whole window;
     // the panel is drawn over its left side.
-    static constexpr float kToolbarHeight = 84.0f;
+    static constexpr float kToolbarHeight = 60.0f;
     static constexpr float kPanelWidth = 300.0f;
     static constexpr float kStatusBarHeight = 26.0f;
 };

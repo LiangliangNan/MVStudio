@@ -70,9 +70,9 @@ set(EASY3D_VIEWER_SOURCES
 
 # the algorithms that this copy of the code uses
 set(EASY3D_ALGO_SOURCES
-        ${EASY3D_DIR}/algo/alpha_shape_mesh.cpp
-        ${EASY3D_DIR}/algo/delaunay.cpp
-        ${EASY3D_DIR}/algo/delaunay_2d.cpp
+#        ${EASY3D_DIR}/algo/alpha_shape_mesh.cpp
+#        ${EASY3D_DIR}/algo/delaunay.cpp
+#        ${EASY3D_DIR}/algo/delaunay_2d.cpp
         ${EASY3D_DIR}/algo/kdtree/kdTree.cpp
         ${EASY3D_DIR}/algo/kdtree_search.cpp
         ${EASY3D_DIR}/algo/surface_mesh_stitching.cpp
@@ -104,7 +104,7 @@ target_include_directories(3rd_easy3d PUBLIC ${MVSTUDIO_CODE_DIR} ${MVSTUDIO_THI
 
 # 'triangle' for the 2D Delaunay triangulation, 'rply' for the PLY files, 'glew' and 'glfw' for
 # the window and the rendering.
-target_link_libraries(3rd_easy3d PUBLIC 3rd_triangle 3rd_rply 3rd_glew 3rd_glfw)
+target_link_libraries(3rd_easy3d PUBLIC 3rd_rply 3rd_glew 3rd_glfw)
 
 if (APPLE)
     # the macOS dialogs use Cocoa and UniformTypeIdentifiers

@@ -33,9 +33,9 @@ namespace {
         ImGui::SameLine();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x + 6.0f, pos.y + 6.0f),
-                                            ImVec2(pos.x + 6.0f, pos.y + 66.0f),
+                                            ImVec2(pos.x + 6.0f, pos.y + 42.0f),
                                             IM_COL32(150, 150, 150, 255));
-        ImGui::Dummy(ImVec2(12.0f, 72.0f));
+        ImGui::Dummy(ImVec2(12.0f, 48.0f));
         ImGui::SameLine();  // the buttons after the separator stay on the same line
     }
 

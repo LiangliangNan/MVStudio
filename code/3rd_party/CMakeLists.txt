@@ -14,7 +14,6 @@ add_subdirectory(glfw)
 
 add_subdirectory(rply)
 add_subdirectory(imgui)
-add_subdirectory(triangle)
 
 # The numerical libraries of the reconstruction.
 add_subdirectory(cminpack)

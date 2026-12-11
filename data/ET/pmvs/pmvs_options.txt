@@ -1,4 +1,4 @@
-level 1
+level 0
 csize 2
 threshold 0.5
 wsize 7
