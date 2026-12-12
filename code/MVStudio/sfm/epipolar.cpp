@@ -1,3 +1,4 @@
+#include <cstring>
 #include "epipolar.h"
 
 #include "../../3rd_party/mvglib/5point.h"

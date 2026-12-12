@@ -1,4 +1,5 @@
 
+#include <cstring>
 #include "5point.h"
 #include "poly3.h"
 #include "fmatrix.h"

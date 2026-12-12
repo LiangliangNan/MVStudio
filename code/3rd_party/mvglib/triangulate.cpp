@@ -1,3 +1,4 @@
+#include <cstring>
 #include "triangulate.h"
 
 #include "matrix_driver.h"

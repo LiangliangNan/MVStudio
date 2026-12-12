@@ -1,3 +1,4 @@
+#include <cstring>
 #include "sfm.h"
 #include <easy3d/util/logging.h>
 #include <queue>

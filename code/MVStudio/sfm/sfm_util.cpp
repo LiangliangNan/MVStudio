@@ -1,3 +1,4 @@
+#include <cstring>
 #include "sfm_util.h"
 #include <fstream>
 #include <cassert>

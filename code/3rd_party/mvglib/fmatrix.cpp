@@ -1,3 +1,4 @@
+#include <cstring>
 #include "fmatrix.h"
 #include "qsort.h"
 

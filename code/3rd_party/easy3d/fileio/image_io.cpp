@@ -24,6 +24,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
+#include <cstring>
 #include <easy3d/fileio/image_io.h>
 
 #include <easy3d/util/file_system.h>

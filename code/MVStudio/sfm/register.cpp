@@ -1,4 +1,5 @@
 
+#include <cstring>
 #include "register.h"
 #include <easy3d/core/types.h>
 #include "../../3rd_party/mvglib/matrix_driver.h"

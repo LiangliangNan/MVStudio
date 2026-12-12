@@ -47,12 +47,6 @@ using std::cout;
 
 #include "GlobalUtil.h"
 
-#if defined(__APPLE__)
-#include <OpenGL/glu.h>
-#else
-#include <GL/glu.h>
-#endif
-
 #include "LiteWindow.h"
 //
 int GlobalParam::_verbose = 1;
@@ -148,19 +142,27 @@ ClockTimer GlobalUtil::_globalTimer;
 
 
 #ifdef _DEBUG
+// The name of the usual OpenGL errors. This code does not use GLU: the program must
+// link without the GLU library, which some systems do not have.
+static const char* gl_error_name(GLenum errnum)
+{
+    switch (errnum) {
+    case GL_NO_ERROR: return "GL_NO_ERROR";
+    case GL_INVALID_ENUM: return "GL_INVALID_ENUM";
+    case GL_INVALID_VALUE: return "GL_INVALID_VALUE";
+    case GL_INVALID_OPERATION: return "GL_INVALID_OPERATION";
+    case GL_OUT_OF_MEMORY: return "GL_OUT_OF_MEMORY";
+    default: return "unknown error";
+    }
+}
+
 void GlobalUtil::CheckErrorsGL(const char* location)
 {
     GLuint errnum;
-    const char *errstr;
     while (errnum = glGetError())
     {
-        errstr = (const char *)(gluErrorString(errnum));
-        if(errstr) {
-            std::cerr << errstr;
-        }
-        else {
-            std::cerr  << "Error " << errnum;
-        }
+        std::cerr << "OpenGL error " << gl_error_name(errnum)
+                  << " (0x" << std::hex << errnum << std::dec << ")";
 
         if(location) std::cerr  << " at " << location;
         std::cerr  << "\n";

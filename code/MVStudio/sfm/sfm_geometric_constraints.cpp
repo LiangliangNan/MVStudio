@@ -1,3 +1,4 @@
+#include <cstring>
 #include "sfm.h"
 #include "epipolar.h"
 #include "register.h"

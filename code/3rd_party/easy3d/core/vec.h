@@ -28,6 +28,7 @@
 #ifndef EASY3D_VEC_H
 #define EASY3D_VEC_H
 
+#include <cstring>
 #include <cassert>
 #include <iostream>
 #include <cmath>

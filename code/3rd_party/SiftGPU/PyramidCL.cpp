@@ -23,6 +23,7 @@
 #if defined(CL_SIFTGPU_ENABLED)
 
 
+#include <cstring>
 #include "GL/glew.h"
 #include <CL/OpenCL.h>
 #include <iostream>

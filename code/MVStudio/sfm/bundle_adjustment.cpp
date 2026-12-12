@@ -25,6 +25,7 @@
  *    y axis points up.
  */
 
+#include <cstring>
 #include "bundle_adjustment.h"
 #include <algorithm>
 #include "../../3rd_party/mvglib/matrix_driver.h"

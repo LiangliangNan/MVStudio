@@ -1,3 +1,4 @@
+#include <cstring>
 #include "sfm.h"
 #include <cstdlib>
 #include <algorithm>

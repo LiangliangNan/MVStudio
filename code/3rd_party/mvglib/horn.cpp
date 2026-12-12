@@ -1,3 +1,4 @@
+#include <cstring>
 #include "horn.h"
 #include "qsort.h"
 #include "matrix_driver.h"

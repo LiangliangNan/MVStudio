@@ -1,4 +1,5 @@
 
+#include <cstring>
 #include "homography.h"
 #include "matrix_driver.h"
 

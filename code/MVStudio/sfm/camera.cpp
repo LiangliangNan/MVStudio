@@ -14,6 +14,7 @@
  * Units: focal length in pixels, angles in radians, 3D points in the unit of the reconstruction.
  */
 
+#include <cstring>
 #include "camera.h"
 #include <algorithm>
 
