@@ -1093,11 +1093,13 @@ int GLTexInput::LoadImageFile(char *imagepath, int &w, int &h)
 {
 	std::vector<unsigned char> data;
 	int channels = 0;
-	// A vertically flipped image, which is the order that OpenGL expects.
-	if (!easy3d::ImageIO::load(imagepath, data, w, h, channels, 3, true)) {
+	if (!easy3d::ImageIO::load(imagepath, data, w, h, channels, 3, false)) {
 		std::cerr << "Unable to open image \'" << imagepath << "\'" << std::endl;
 		return 0;
 	}
+
+	// Feed the image in the top-down order of the file. Flipping it made SIFT
+	// report mirrored y values, and every reconstruction came out upside down.
 
 	if (SetImageData(w, h, data.data(), GL_RGB, GL_UNSIGNED_BYTE) == 0)
 		return 0;

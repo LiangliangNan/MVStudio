@@ -24,6 +24,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
+
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/point_cloud_io_vg.h>
 #include <easy3d/core/point_cloud.h>
@@ -33,7 +34,6 @@
 
 
 namespace easy3d {
-
 
 	std::shared_ptr<PointCloud> PointCloudIO::load(const std::string& file_name)
 	{
@@ -47,7 +47,9 @@ namespace easy3d {
         // The readers of the PLY, BIN and LAS formats are not part of this copy of Easy3D:
         // this copy reads the XYZ, BXYZ, VG and BVG formats.
         const std::string &ext = file_system::extension(file_name, true);
-        if (ext == "xyz")
+	    if (ext == "ply")
+	        success = io::load_ply(file_name, cloud.get());
+        else if (ext == "xyz")
             success = io::load_xyz(file_name, cloud.get());
         else if (ext == "bxyz")
             success = io::load_bxyz(file_name, cloud.get());
@@ -88,7 +90,9 @@ namespace easy3d {
 
         std::string final_name = file_name;
         const std::string &ext = file_system::extension(file_name, true);
-        if (ext == "xyz")
+        if (ext == "ply")
+            success = io::save_ply(final_name, cloud);
+        else if (ext == "xyz")
             success = io::save_xyz(final_name, cloud);
         else if (ext == "bxyz")
             success = io::save_bxyz(final_name, cloud);

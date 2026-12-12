@@ -5,7 +5,7 @@
 #include <math.h>
 
 using namespace std;
-using namespace image;
+using namespace Image;
 
 CphotoSetS::CphotoSetS(void) {
 }
@@ -31,10 +31,10 @@ void CphotoSetS::init(const std::vector<int>& images, const std::string prefix,
 
     char test0[1024], test1[1024];
     char test2[1024], test3[1024];
-    sprintf(test0, "%s/visualize/%08d.ppm", prefix.c_str(), image);
-    sprintf(test1, "%s/visualize/%08d.jpg", prefix.c_str(), image);
-    sprintf(test2, "%s/visualize/%08d.png", prefix.c_str(), image);
-    sprintf(test3, "%s/visualize/%08d.tiff", prefix.c_str(), image);
+    sprintf(test0, "%svisualize/%08d.ppm", prefix.c_str(), image);
+    sprintf(test1, "%svisualize/%08d.jpg", prefix.c_str(), image);
+    sprintf(test2, "%svisualize/%08d.png", prefix.c_str(), image);
+    sprintf(test3, "%svisualize/%08d.tiff", prefix.c_str(), image);
     if (ifstream(test0) || ifstream(test1)
 #if defined(PMVS_HAVE_PNG)
       || ifstream(test2)
@@ -46,10 +46,10 @@ void CphotoSetS::init(const std::vector<int>& images, const std::string prefix,
       char name[1024], mname[1024], ename[1024], cname[1024];    
       
       // Set name
-      sprintf(name, "%s/visualize/%08d", prefix.c_str(), image);
-      sprintf(mname, "%s/masks/%08d", prefix.c_str(), image);
-      sprintf(ename, "%s/edges/%08d", prefix.c_str(), image);
-      sprintf(cname, "%s/txt/%08d.txt", prefix.c_str(), image);
+      sprintf(name, "%svisualize/%08d", prefix.c_str(), image);
+      sprintf(mname, "%smasks/%08d", prefix.c_str(), image);
+      sprintf(ename, "%sedges/%08d", prefix.c_str(), image);
+      sprintf(cname, "%stxt/%08d.txt", prefix.c_str(), image);
       
       m_photos[index].init(name, mname, ename, cname, m_maxLevel);        
       if (alloc)
@@ -63,10 +63,10 @@ void CphotoSetS::init(const std::vector<int>& images, const std::string prefix,
       char name[1024], mname[1024], ename[1024], cname[1024];    
       
       // Set name
-      sprintf(name, "%s/visualize/%04d", prefix.c_str(), image);
-      sprintf(mname, "%s/masks/%04d", prefix.c_str(), image);
-      sprintf(ename, "%s/edges/%04d", prefix.c_str(), image);
-      sprintf(cname, "%s/txt/%04d.txt", prefix.c_str(), image);
+      sprintf(name, "%svisualize/%04d", prefix.c_str(), image);
+      sprintf(mname, "%smasks/%04d", prefix.c_str(), image);
+      sprintf(ename, "%sedges/%04d", prefix.c_str(), image);
+      sprintf(cname, "%stxt/%04d.txt", prefix.c_str(), image);
       
       m_photos[index].init(name, mname, ename, cname, m_maxLevel);        
       if (alloc)
@@ -81,10 +81,10 @@ void CphotoSetS::init(const std::vector<int>& images, const std::string prefix,
     char name[1024], mname[1024], ename[1024], cname[1024];
 
     // Set name
-    sprintf(name, "%s/visualize/%08d", prefix.c_str(), image);
-    sprintf(mname, "%s/masks/%08d", prefix.c_str(), image);
-    sprintf(ename, "%s/edges/%08d", prefix.c_str(), image);
-    sprintf(cname, "%s/txt/%08d.txt", prefix.c_str(), image);
+    sprintf(name, "%svisualize/%08d", prefix.c_str(), image);
+    sprintf(mname, "%smasks/%08d", prefix.c_str(), image);
+    sprintf(ename, "%sedges/%08d", prefix.c_str(), image);
+    sprintf(cname, "%stxt/%08d.txt", prefix.c_str(), image);
 
     m_photos[index].init(name, mname, ename, cname, m_maxLevel);        
     if (alloc)
@@ -118,7 +118,7 @@ void CphotoSetS::write(const std::string outdir) {
   for (int index = 0; index < m_num; ++index) {
     const int image = m_images[index];
     char buffer[1024];
-    sprintf(buffer, "%s/%08d.txt", outdir.c_str(), image);
+    sprintf(buffer, "%s%08d.txt", outdir.c_str(), image);
     
     m_photos[index].write(buffer);
   }

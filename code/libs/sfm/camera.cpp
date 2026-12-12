@@ -132,8 +132,8 @@ namespace sfm {
 		int num_eqns = NUM_SAMPLES;
 		int num_vars = n_out;
 
-		double *A = new double[num_eqns * num_vars];
-		double *b = new double[num_eqns];
+		double *A = new double[num_eqns * num_vars]();
+		double *b = new double[num_eqns]();
 
 		for (int i = 0; i < NUM_SAMPLES; i++) {
 			double t = r0 + i * (r1 - r0) / (NUM_SAMPLES - 1);

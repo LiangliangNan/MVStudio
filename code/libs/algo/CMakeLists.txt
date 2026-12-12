@@ -25,16 +25,8 @@ target_link_libraries(${PROJECT_NAME}
         3rd_nlopt
         3rd_sift_gpu
         3rd_cmvs-pmvs
-        3rd_tinycthread
         3rd_mvglib
         sfm
-        )
-
-set(MINIBOOST_INCLUDE_DIR ${MVSTUDIO_THIRD_PARTY}/miniBoost)
-set(TINYCTHREAD_INCLUDE_DIR ${MVSTUDIO_THIRD_PARTY}/tinycthread)
-target_include_directories(${PROJECT_NAME} PRIVATE
-        ${MINIBOOST_INCLUDE_DIR}
-        ${TINYCTHREAD_INCLUDE_DIR}
         )
 
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "libs")

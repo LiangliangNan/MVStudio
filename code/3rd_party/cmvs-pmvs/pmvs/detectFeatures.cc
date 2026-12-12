@@ -8,14 +8,12 @@
 
 using namespace PMVS3;
 using namespace std;
-using namespace image;
+using namespace Image;
 
 CdetectFeatures::CdetectFeatures(void) {
-  mtx_init(&m_rwlock, mtx_plain | mtx_recursive);
 }
 
 CdetectFeatures::~CdetectFeatures() {
-  mtx_destroy(&m_rwlock);
 }
 
 void CdetectFeatures::run(const CphotoSetS& pss, const int num,
@@ -33,12 +31,11 @@ void CdetectFeatures::run(const CphotoSetS& pss, const int num,
   for (int index = 0; index < num; ++index)
     m_jobs.push_back(index);
   
-  vector<thrd_t> threads(m_CPU);
+  vector<std::thread> threads(m_CPU);
   for (int i = 0; i < m_CPU; ++i)
-    thrd_create(&threads[i], &runThreadTmp, (void*)this);
+    threads[i] = std::thread(runThreadTmp, (void*)this);
   for (int i = 0; i < m_CPU; ++i)
-    thrd_join(threads[i], NULL);
-  //----------------------------------------------------------------------
+    threads[i].join();  //----------------------------------------------------------------------
   cerr << "done" << endl;
 }
 
@@ -51,12 +48,12 @@ int CdetectFeatures::runThreadTmp(void* arg) {
 void CdetectFeatures::runThread(void) {
   while (1) {
     int index = -1;
-    mtx_lock(&m_rwlock);
+    m_rwlock.lock();
     if (!m_jobs.empty()) {
       index = m_jobs.front();
       m_jobs.pop_front();
     }
-    mtx_unlock(&m_rwlock);
+    m_rwlock.unlock();
     if (index == -1)
       break;
     
@@ -66,7 +63,7 @@ void CdetectFeatures::runThread(void) {
     //?????????????  May need file lock, because targetting images
     //should not overlap among multiple processors.    
     char buffer[1024];
-    sprintf(buffer, "%s/models/%08d.affin%d", m_ppss->m_prefix.c_str(), image, m_level);
+    sprintf(buffer, "%smodels/%08d.affin%d", m_ppss->m_prefix.c_str(), image, m_level);
     ifstream ifstr;
     ifstr.open(buffer);
     if (ifstr.is_open()) {

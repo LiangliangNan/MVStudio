@@ -6,11 +6,12 @@
 #include <string>
 #include <iostream>
 #include <fstream>
+#include <mutex>
 #include <queue>
 #include "patch.h"
 #include <memory>
-
-#include "rwmutex.h"
+#include <mutex>
+#include <thread>
 
 #include "../image/photoSetS.h"
 #include "patchOrganizerS.h"
@@ -19,9 +20,6 @@
 #include "filter.h"
 #include "optim.h"
 #include "option.h"
-
-namespace easy3d { class PointCloud; }
-
 
 namespace PMVS3 {
   
@@ -32,11 +30,7 @@ class CfindMatch {
 
   void init(const PMVS3::Soption& option);
   void run(void);
-
-  // fill pset with the points/normals/colors
-  void fillPointSet(easy3d::PointCloud* pset);
-
-  void write(const std::string prefix, bool bExportPatch, bool bExportPSet);
+  void write(const std::string prefix, bool bExportPLY, bool bExportPatch, bool bExportPSet);
   
   int insideBimages(const Vec4f& coord) const;
 
@@ -134,10 +128,10 @@ class CfindMatch {
   // For threads related
   //----------------------------------------------------------------------
   // General lock
-  mtx_t m_lock;
+  std::recursive_mutex m_lock;
   // For each image
-  std::vector<RWMutex> m_imageLocks;
-  std::vector<RWMutex> m_countLocks;
+  std::vector<std::mutex> m_imageLocks;
+  std::vector<std::mutex> m_countLocks;
   // count
   int m_count;
   // jobs
@@ -149,7 +143,7 @@ class CfindMatch {
   // Core members
   //----------------------------------------------------------------------
   // Images
-  image::CphotoSetS m_pss;
+  Image::CphotoSetS m_pss;
   // Patch organizer
   CpatchOrganizerS m_pos;
   

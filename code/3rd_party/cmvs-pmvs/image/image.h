@@ -7,7 +7,7 @@
 #include <cmath>
 #include "../numeric/vec3.h"
 
-namespace image {
+namespace Image {
 
 class Cimage {
  public:

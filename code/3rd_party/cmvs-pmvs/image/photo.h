@@ -5,7 +5,7 @@
 #include "image.h"
 #include "camera.h"
 
-namespace image {
+namespace Image {
 
 // Cphoto is an image with camera parameters
 class Cphoto : public Cimage, public Ccamera {

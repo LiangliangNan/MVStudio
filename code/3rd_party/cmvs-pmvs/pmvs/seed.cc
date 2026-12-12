@@ -2,10 +2,11 @@
 #include <numeric>
 #include <ctime>
 #include <time.h>
+#include <random>
 #include "seed.h"
 #include "findMatch.h"
 
-using namespace image;
+using namespace Image;
 using namespace PMVS3;
 using namespace Patch;
 using namespace std;
@@ -39,6 +40,9 @@ void Cseed::readPoints(const std::vector<std::vector<Cpoint> >& points) {
   }
 }
 
+// Arbitrary seed for deterministic pseudorandomness.
+static const unsigned int RANDOM_SEED = 42;
+
 void Cseed::run(void) {
   m_fm.m_count = 0;
   m_fm.m_jobs.clear();
@@ -55,7 +59,8 @@ void Cseed::run(void) {
   for (int i = 0; i < m_fm.m_tnum; ++i)
     vitmp.push_back(i);
 
-  random_shuffle(vitmp.begin(), vitmp.end());
+  std::mt19937 gen(RANDOM_SEED);
+  shuffle(vitmp.begin(), vitmp.end(), gen);
   m_fm.m_jobs.insert(m_fm.m_jobs.end(), vitmp.begin(), vitmp.end());
 
   cerr << "adding seeds " << endl;
@@ -73,12 +78,11 @@ void Cseed::run(void) {
   time_t tv;
   time(&tv);
   time_t curtime = tv;
-  vector<thrd_t> threads(m_fm.m_CPU);
+  vector<std::thread> threads(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads[i], &initialMatchThreadTmp, (void*)this);
+    threads[i] = std::thread(initialMatchThreadTmp, (void*)this);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads[i], NULL);
-  //----------------------------------------------------------------------
+    threads[i].join();  //----------------------------------------------------------------------
   cerr << "done" << endl;
   time(&tv);
   cerr << "---- Initial: " << (tv - curtime)/CLOCKS_PER_SEC << " secs ----" << endl;
@@ -99,18 +103,18 @@ void Cseed::run(void) {
 }
 
 void Cseed::initialMatchThread(void) {
-  mtx_lock(&m_fm.m_lock);
+  m_fm.m_lock.lock();
   const int id = m_fm.m_count++;
-  mtx_unlock(&m_fm.m_lock);
+  m_fm.m_lock.unlock();
 
   while (1) {
     int index = -1;
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     if (!m_fm.m_jobs.empty()) {
       index = m_fm.m_jobs.front();
       m_fm.m_jobs.pop_front();
     }
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
     if (index == -1)
       break;
 
@@ -211,7 +215,7 @@ void Cseed::collectCells(const int index0, const int index1,
 #endif
   
   Mat3 F;
-  image::setF(m_fm.m_pss.m_photos[index0], m_fm.m_pss.m_photos[index1],
+  Image::setF(m_fm.m_pss.m_photos[index0], m_fm.m_pss.m_photos[index1],
               F, m_fm.m_level);
   const int gwidth = m_fm.m_pos.m_gwidths[index1];
   const int gheight = m_fm.m_pos.m_gheights[index1];
@@ -266,7 +270,7 @@ void Cseed::collectCandidates(const int index, const std::vector<int>& indexes,
     vector<TVec2<int> > cells;
     collectCells(index, indexid, point, cells);
     Mat3 F;
-    image::setF(m_fm.m_pss.m_photos[index], m_fm.m_pss.m_photos[indexid],
+    Image::setF(m_fm.m_pss.m_photos[index], m_fm.m_pss.m_photos[indexid],
                 F, m_fm.m_level);
     
     for (int i = 0; i < (int)cells.size(); ++i) {
@@ -286,7 +290,7 @@ void Cseed::collectCandidates(const int index, const std::vector<int>& indexes,
         }
           
         const Vec3 p1(rhs.m_icoord[0], rhs.m_icoord[1], 1.0);
-        if (m_fm.m_epThreshold <= image::computeEPD(F, p0, p1)) {
+        if (m_fm.m_epThreshold <= Image::computeEPD(F, p0, p1)) {
           ++begin;          
           continue;
         }

@@ -148,7 +148,7 @@ namespace sfm {
 
 		/* Count the number of good images */
 		int num_good_images = 0;
-		int *map = new int[num_images];
+		int *map = new int[num_images]();
 		for (int i = 0; i < num_images; i++) {
 			if (cameras[i].f == 0) {
 				map[i] = -1;
@@ -292,12 +292,12 @@ namespace sfm {
 		// write the options file
 		std::ofstream output(pmvs_option_file.c_str());
 		if (!output.fail()) {
-			output << "level 1" << std::endl
+			output << "level 0" << std::endl
 				<< "csize 2" << std::endl
-				<< "threshold 0.7" << std::endl
+				<< "threshold 0.5" << std::endl
 				<< "wsize 7" << std::endl
 				<< "minImageNum 3" << std::endl
-				//<< "CPU 8" << std::endl // Liangliang: make full use of the CPU
+				// Liangliang: make full use of the CPU
 				<< "CPU " << std::thread::hardware_concurrency() << std::endl
 				<< "setEdge 0" << std::endl
 				<< "useBound 0" << std::endl
@@ -325,7 +325,7 @@ namespace sfm {
 		printf("Num cameras: %d\n", nCameras);
 
 		/* Fill in the matches matrix */
-		unsigned int *matches = new unsigned int[nCameras * nCameras];
+		unsigned int *matches = new unsigned int[nCameras * nCameras]();
 		for (int i = 0; i < nCameras; i++) {
 			for (int j = 0; j < nCameras; j++) {
 				matches[i * nCameras + j] = 0;

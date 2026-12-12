@@ -2,7 +2,7 @@
 #include "photo.h"
 
 using namespace std;
-using namespace image;
+using namespace Image;
 
 Cphoto::Cphoto(void) {
 }

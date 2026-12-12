@@ -6,7 +6,8 @@
 #include "patch.h"
 #include "point.h"
 
-#include "tinycthread.h"
+#include <mutex>
+#include <thread>
 
 namespace PMVS3 {
 class CfindMatch;

@@ -5,7 +5,7 @@
 #include <math.h>
 
 using namespace std;
-using namespace image;
+using namespace Image;
 
 Ccamera::Ccamera(void) {
   m_axesScale = 1.0f;

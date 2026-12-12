@@ -67,6 +67,7 @@ void SparseReconstruction::run_sfm(easy3d::PointCloud* pset) {
 	option.key_directory = project_->sfm_keys_dir;
 	option.fixed_focal_length = false;
 	option.constrain_focal = true;
+	    // The Qt values, so the bundle settles where the Qt bundle settles.
 	option.constrain_focal_weight = 0.0001;
 	option.estimate_distortion = true;
 	//option.skip_full_bundle = true;

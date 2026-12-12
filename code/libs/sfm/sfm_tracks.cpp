@@ -36,7 +36,7 @@ namespace sfm {
 			}
 		}
 
-		bool *img_marked = new bool[num_images];
+		bool *img_marked = new bool[num_images]();
 		memset(img_marked, 0, num_images * sizeof(bool));
 
 		std::vector<int> touched;

@@ -4,7 +4,7 @@
 #include <map>
 #include "photo.h"
 
-namespace image {
+namespace Image {
 
 class CphotoSetS {
  public:
@@ -120,12 +120,12 @@ Vec3f CphotoSetS::getColor(const Vec4f& coord, const int index,
  
 Vec3f CphotoSetS::getColor(const int index, const float fx, const float fy,
                           const int level) const {
-  return m_photos[index].image::Cimage::getColor(fx, fy, level);
+  return m_photos[index].Image::Cimage::getColor(fx, fy, level);
 };
  
 Vec3f CphotoSetS::getColor(const int index, const int ix, const int iy,
                           const int level) const {
-  return m_photos[index].image::Cimage::getColor(ix, iy, level);
+  return m_photos[index].Image::Cimage::getColor(ix, iy, level);
 };
  
 int CphotoSetS::getMask(const Vec4f& coord, const int level) const {
@@ -142,12 +142,12 @@ int CphotoSetS::getMask(const Vec4f& coord, const int index,
  
 int CphotoSetS::getMask(const int index, const float fx, const float fy,
                        const int level) const {
-  return m_photos[index].image::Cimage::getMask(fx, fy, level);
+  return m_photos[index].Image::Cimage::getMask(fx, fy, level);
 };
 
 int CphotoSetS::getMask(const int index, const int ix, const int iy,
                        const int level) const {
-  return m_photos[index].image::Cimage::getMask(ix, iy, level); 
+  return m_photos[index].Image::Cimage::getMask(ix, iy, level); 
 };
 
 int CphotoSetS::getEdge(const Vec4f& coord, const int index,
@@ -157,12 +157,12 @@ int CphotoSetS::getEdge(const Vec4f& coord, const int index,
  
 int CphotoSetS::getEdge(const int index, const float fx, const float fy,
                        const int level) const {
-  return m_photos[index].image::Cimage::getEdge(fx, fy, level);
+  return m_photos[index].Image::Cimage::getEdge(fx, fy, level);
 };
 
 int CphotoSetS::getEdge(const int index, const int ix, const int iy,
                        const int level) const {
-  return m_photos[index].image::Cimage::getEdge(ix, iy, level); 
+  return m_photos[index].Image::Cimage::getEdge(ix, iy, level); 
 };
  
 };

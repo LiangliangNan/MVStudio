@@ -40,7 +40,7 @@ namespace sfm {
 			break;
 		}
 
-		int *match_idxs = new int[min_matches];
+		int *match_idxs = new int[min_matches]();
 
 		int num_matches = (int)matches.size();
 		int max_inliers = 0;
@@ -52,9 +52,9 @@ namespace sfm {
 			return empty;
 		}
 
-		easy3d::dvec3* r_pts = new easy3d::dvec3[min_matches];
-		easy3d::dvec3* l_pts = new easy3d::dvec3[min_matches];
-		double *weight = new double[min_matches];
+		easy3d::dvec3* r_pts = new easy3d::dvec3[min_matches]();
+		easy3d::dvec3* l_pts = new easy3d::dvec3[min_matches]();
+		double *weight = new double[min_matches]();
 
 		for (int round = 0; round < nRANSAC; round++) {
 			for (int i = 0; i < min_matches; i++) {
@@ -180,9 +180,9 @@ namespace sfm {
 		std::vector<KeypointMatch> matches, MotionModel mm,
 		const std::vector<int> &inliers, double *M)
 	{
-		easy3d::dvec3* r_pts = new easy3d::dvec3[inliers.size()];
-		easy3d::dvec3* l_pts = new easy3d::dvec3[inliers.size()];
-		double *weight = new double[inliers.size()];
+		easy3d::dvec3* r_pts = new easy3d::dvec3[inliers.size()]();
+		easy3d::dvec3* l_pts = new easy3d::dvec3[inliers.size()]();
+		double *weight = new double[inliers.size()]();
 
 		/* Compute residual */
 		double error = 0.0;

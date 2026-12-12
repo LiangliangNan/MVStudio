@@ -29,6 +29,7 @@
 #define EASY3D_UTIL_LOGGING_H
 
 #include <functional>
+#include <mutex>
 #include <iostream>
 #include <sstream>
 #include <streambuf>
@@ -123,6 +124,9 @@ namespace easy3d {
         void flush_line() {
             if (line_.empty())
                 return;
+            // PMVS writes its log from several threads, so guard the shared text and file.
+            static std::mutex mtx;
+            std::lock_guard<std::mutex> lock(mtx);
             append_log(text_, log_file_, line_ + "\n");
             line_.clear();
             scroll_ = true;

@@ -117,7 +117,7 @@ namespace sfm {
 			float orient;
 			int	desc[128];
 		} keypt_t;
-		keypt_t* info = new keypt_t[num];
+		keypt_t* info = new keypt_t[num]();
 
 		input.read((char*)info, sizeof(keypt_t) * num);
 		for (int i = 0; i < num; i++) {

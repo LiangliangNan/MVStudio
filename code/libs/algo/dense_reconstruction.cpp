@@ -1,5 +1,6 @@
 
 #include "dense_reconstruction.h"
+#include <cstdlib>
 #include "project.h"
 
 #include <easy3d/util/file_system.h>
@@ -14,12 +15,54 @@ namespace file_system = easy3d::file_system;
 #include "../../3rd_party/cmvs-pmvs/pmvs/findMatch.h"
 #include "../../3rd_party/cmvs-pmvs/pmvs/option.h"
 
+#include <algorithm>
 #include <cassert>
 #include <iomanip>
+#include <vector>
 
 
 
 using namespace sfm;
+
+namespace {
+
+// Copies the reconstructed patches into a point cloud. The color of a patch is
+// the average color of the images that see it.
+void patches_to_point_cloud(PMVS3::CfindMatch& findMatch, easy3d::PointCloud* pset) {
+	findMatch.m_pos.collectPatches(1);
+
+	const std::vector<Patch::Ppatch>& patches = findMatch.m_pos.m_ppatches;
+	pset->clear();
+	pset->resize((unsigned int)patches.size());
+
+	std::vector<easy3d::vec3>& pts = pset->points();
+	auto nms = pset->vertex_property<easy3d::vec3>("v:normal");
+	auto cls = pset->vertex_property<easy3d::vec3>("v:color");
+
+	for (std::size_t i = 0; i < patches.size(); ++i) {
+		const Patch::Cpatch& patch = *patches[i];
+
+		Vec3f colorf(0.0f, 0.0f, 0.0f);
+		int denom = 0;
+		for (std::size_t j = 0; j < patch.m_images.size(); ++j) {
+			const int image = patch.m_images[j];
+			colorf += findMatch.m_pss.getColor(patch.m_coord, image, findMatch.m_level);
+			++denom;
+		}
+		if (denom > 0)
+			colorf /= static_cast<float>(denom);
+
+		const easy3d::PointCloud::Vertex v(i);
+		pts[i] = easy3d::vec3(patch.m_coord[0], patch.m_coord[1], patch.m_coord[2]);
+		nms[v] = easy3d::vec3(patch.m_normal[0], patch.m_normal[1], patch.m_normal[2]);
+		cls[v] = easy3d::vec3(
+			std::min(1.0f, colorf[0] / 255.0f),
+			std::min(1.0f, colorf[1] / 255.0f),
+			std::min(1.0f, colorf[2] / 255.0f));
+	}
+}
+
+} // namespace
 
 DenseReconstruction::DenseReconstruction(Project* proj)
 : project_(proj)
@@ -123,7 +166,12 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 		easy3d::StopWatch w;
 
 		PMVS3::Soption option;
-		option.init_from_file(project_->pmvs_dir, project_->pmvs_option_file);
+		// PMVS prepends the prefix to the option and model file names.
+		option.init(project_->pmvs_dir + "/",
+			file_system::simple_name(project_->pmvs_option_file));
+
+		// PMVS shuffles its seeds with rand(). Reset the state so the cloud repeats.
+		srand(1);
 
 		PMVS3::CfindMatch findMatch;
 		findMatch.init(option);
@@ -133,15 +181,14 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 
 		LOG(INFO) << "saving results..." << std::endl;
 		w.start();
-		//const std::vector<Ppatch>& patches = findMatch.m_pos.m_ppatches;
-
-		if (pset)
-			findMatch.fillPointSet(pset);
-
 		//Liangliang: change if you want to save intermediate results 
 		bool export_patch = true;
 		bool export_pSet = true;
-		findMatch.write(project_->pmvs_models_dir, export_patch, export_pSet);
+		// Fill the cloud before write(): write() changes the image indices of the patches.
+		if (pset)
+			patches_to_point_cloud(findMatch, pset);
+
+		findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
         LOG(INFO) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
 		
 		std::string ply_file = project_->pmvs_models_dir + "/dense.ply";

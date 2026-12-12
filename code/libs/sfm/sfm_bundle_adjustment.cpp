@@ -1,4 +1,5 @@
 #include "sfm.h"
+#include <cstdlib>
 #include <algorithm>
 #include "geometry.h"
 #include "epipolar.h"
@@ -29,6 +30,9 @@ namespace sfm {
 
 	void SfM::run_sfm(easy3d::PointCloud* pset) {
 		LOG(INFO) << "running SfM..." << std::endl;
+
+		// The Qt version seeded with the clock. Seed with a constant so a run repeats.
+		srand(1);
 		easy3d::StopWatch w;
 
 		/* Set track pointers to -1 */
@@ -38,15 +42,15 @@ namespace sfm {
 
 		/* For now, assume all images form one connected component */
 		int num_images = num_of_images();
-		int *added_order = new int[num_images];
-		int *added_order_inv = new int[num_images];
+		int *added_order = new int[num_images]();
+		int *added_order_inv = new int[num_images]();
 
 		/* **** Run bundle adjustment! **** */
 
-		camera_params_t *cameras = new camera_params_t[num_images];
+		camera_params_t *cameras = new camera_params_t[num_images]();
 		int max_pts = (int)track_data_.size(); // 1243742; /* HACK! */
-		easy3d::dvec3 *points = new easy3d::dvec3[max_pts];
-		easy3d::ivec3 *colors = new easy3d::ivec3[max_pts];
+		easy3d::dvec3 *points = new easy3d::dvec3[max_pts]();
+		easy3d::ivec3 *colors = new easy3d::ivec3[max_pts]();
 		std::vector<ImageKeyVector> pt_views;
 
 
@@ -365,8 +369,8 @@ namespace sfm {
 		double dist_total = 0.0;
 		int num_dists = 0;
 
-		int *remap = new int[num_pts];
-		easy3d::dvec3 *nz_pts = new easy3d::dvec3[num_pts];
+		int *remap = new int[num_pts]();
+		easy3d::dvec3 *nz_pts = new easy3d::dvec3[num_pts]();
 
 		do {
 			if (num_pts - total_outliers < MIN_POINTS) {
@@ -386,8 +390,8 @@ namespace sfm {
 				num_projections += (int)pt_views[i].size();
 			}
 
-			vmask = new char[num_pts * num_cameras];
-			projections = new double[2 * num_projections];
+			vmask = new char[num_pts * num_cameras]();
+			projections = new double[2 * num_projections]();
 
 			for (int i = 0; i < num_pts * num_cameras; i++)
 				vmask[i] = 0;
@@ -489,7 +493,7 @@ namespace sfm {
 					}
 				}
 
-				double *dists = new double[num_pts_proj];
+				double *dists = new double[num_pts_proj]();
 				int pt_count = 0;
 
 				std::vector<Keypoint>::iterator iter;
@@ -726,8 +730,8 @@ namespace sfm {
 
 			ImageKeyVector views;
 			int num_views = (int)point_data_[i].views.size();
-			double *views_arr = new double[num_views];
-			int *perm = new int[num_views];
+			double *views_arr = new double[num_views]();
+			int *perm = new int[num_views]();
 
 			for (int j = 0; j < num_views; j++) {
 				ImageKey p = point_data_[i].views[j];
@@ -922,9 +926,9 @@ namespace sfm {
 	{
 		int num_views = (int)views.size();
 
-		easy3d::dvec2 *pv = new easy3d::dvec2[num_views];
-		double *Rs = new double[9 * num_views];
-		double *ts = new double[3 * num_views];
+		easy3d::dvec2 *pv = new easy3d::dvec2[num_views]();
+		double *Rs = new double[9 * num_views]();
+		double *ts = new double[3 * num_views]();
 
 		for (int i = 0; i < num_views; i++) {
 			camera_params_t *cam = NULL;
@@ -1003,7 +1007,7 @@ namespace sfm {
 
 		// __gnu_cxx::hash_map<int,bool> tracks_seen;
 		int num_tracks_total = (int)track_data_.size();
-		int *tracks_seen = new int[num_tracks_total];
+		int *tracks_seen = new int[num_tracks_total]();
 		for (int i = 0; i < num_tracks_total; i++) {
 			tracks_seen[i] = -1;
 		}
@@ -1541,11 +1545,11 @@ namespace sfm {
 		/* **** Connect the new camera to any existing points **** */
 		int num_pts_solve = 0;
 		int num_keys = (int)data.keys.size();
-		easy3d::dvec3 *points_solve = new easy3d::dvec3[num_keys];
-		easy3d::dvec2 *projs_solve = new easy3d::dvec2[num_keys];
-		easy3d::dvec2 *projs_solve_orig = new easy3d::dvec2[num_keys];
-		int *idxs_solve = new int[num_keys];
-		int *keys_solve = new int[num_keys];
+		easy3d::dvec3 *points_solve = new easy3d::dvec3[num_keys]();
+		easy3d::dvec2 *projs_solve = new easy3d::dvec2[num_keys]();
+		easy3d::dvec2 *projs_solve_orig = new easy3d::dvec2[num_keys]();
+		int *idxs_solve = new int[num_keys]();
+		int *keys_solve = new int[num_keys]();
 
 		printf("[BundleInitializeImage] "
 			"Connecting existing matches...\n");
@@ -1684,10 +1688,10 @@ namespace sfm {
 
 		int num_inliers = (int)inliers_weak.size();
 
-		easy3d::dvec3 *points_final = new easy3d::dvec3[num_inliers];
-		easy3d::dvec2 *projs_final = new easy3d::dvec2[num_inliers];
-		int *idxs_final = new int[num_inliers];
-		int *keys_final = new int[num_inliers];
+		easy3d::dvec3 *points_final = new easy3d::dvec3[num_inliers]();
+		easy3d::dvec2 *projs_final = new easy3d::dvec2[num_inliers]();
+		int *idxs_final = new int[num_inliers]();
+		int *keys_final = new int[num_inliers]();
 		int num_points_final = num_inliers;
 
 		for (int i = 0; i < num_inliers; i++) {
@@ -1772,7 +1776,14 @@ namespace sfm {
 
 
 	void SfM::set_focal_constraint(const ImageData &data, camera_params_t *params) {
+		if (option_.constrain_focal_weight <= 0.0 || data.init_focal <= 0.0)
+			return;
 
+		// Keep the focal length close to its initial value. Without this term each image
+		// is free to change the focal length, and the reconstructions drift apart.
+		params->constrained[6] = 1;
+		params->constraints[6] = data.init_focal;
+		params->weights[6] = option_.constrain_focal_weight;
 	}
 
 
@@ -1799,9 +1810,9 @@ namespace sfm {
 			inliers_out.push_back(i);
 
 		int num_points_curr = num_points;
-		easy3d::dvec3 *points_curr = new easy3d::dvec3[num_points];
-		easy3d::dvec2 *projs_curr = new easy3d::dvec2[num_points];
-		int *pt_idxs_curr = new int[num_points];
+		easy3d::dvec3 *points_curr = new easy3d::dvec3[num_points]();
+		easy3d::dvec2 *projs_curr = new easy3d::dvec2[num_points]();
+		int *pt_idxs_curr = new int[num_points]();
 
 		memcpy(points_curr, points, sizeof(easy3d::dvec3) * num_points);
 		memcpy(projs_curr, projs, sizeof(easy3d::dvec2) * num_points);
@@ -1946,9 +1957,9 @@ namespace sfm {
 
 			if (num_views < 2) continue;
 
-			easy3d::dvec2 *pv = new easy3d::dvec2[num_views];
-			double *Rs = new double[9 * num_views];
-			double *ts = new double[3 * num_views];
+			easy3d::dvec2 *pv = new easy3d::dvec2[num_views]();
+			double *Rs = new double[9 * num_views]();
+			double *ts = new double[3 * num_views]();
 
 			for (int j = 0; j < num_views; j++) {
 				camera_params_t *cam = NULL;

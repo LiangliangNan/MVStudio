@@ -18,8 +18,10 @@ add_subdirectory(imgui)
 # The numerical libraries of the reconstruction.
 add_subdirectory(cminpack)
 add_subdirectory(nlopt)
-add_subdirectory(tinycthread)
 add_subdirectory(sba)
+
+# The dependencies of the upstream CMVS-PMVS sources.
+add_subdirectory(jpeg)
 add_subdirectory(cmvs-pmvs)
 add_subdirectory(SiftGPU)
 

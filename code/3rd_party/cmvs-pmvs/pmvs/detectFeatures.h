@@ -7,7 +7,8 @@
 
 #include <string>
 #include <list>
-#include "tinycthread.h"
+#include <mutex>
+#include <thread>
 #include "../image/photoSetS.h"
 #include "point.h"
 
@@ -22,21 +23,21 @@ class CdetectFeatures {
   CdetectFeatures(void);
   virtual ~CdetectFeatures();
 
-  void run(const image::CphotoSetS& pss,
+  void run(const Image::CphotoSetS& pss,
            const int num, const int csize, const int level,
            const int CPU = 1);
 
   std::vector<std::vector<Cpoint> > m_points;
   
  protected:
-  const image::CphotoSetS* m_ppss;
+  const Image::CphotoSetS* m_ppss;
   int m_csize;
   int m_level;
   
   //----------------------------------------------------------------------
   // thread related
   //----------------------------------------------------------------------  
-  mtx_t m_rwlock;
+  std::recursive_mutex m_rwlock;
   int m_CPU;
 
   std::list<int> m_jobs;

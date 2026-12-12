@@ -1,7 +1,18 @@
 
 #include "mylapack.h"
+#include <cstdlib>
 #include <iostream>
+
+// Use Eigen library or LAPACK
+//#define PMVS_USE_LAPACK
 #include <Eigen/Dense>
+
+#if defined(PMVS_USE_LAPACK)
+extern "C" {
+#include <clapack/f2c.h>
+#include <clapack/clapack.h>
+};
+#endif
 
 using namespace std;
 
@@ -96,8 +107,36 @@ void Cmylapack::lls(const std::vector<std::vector<float> >& A,
                     const std::vector<float>& b,
                     std::vector<float>& ans) {
   int m = static_cast<int>(A.size());
-	int n = static_cast<int>(A[0].size());
+  int n = static_cast<int>(A[0].size());
 
+#if defined(PMVS_USE_LAPACK)
+  char trans = 'N';
+  integer nrhs = 1;
+  vector<float> a;
+  a.resize(m * n);
+
+  int count = 0;
+  for (int x = 0; x < n; ++x)
+    for (int y = 0; y < m; ++y)
+      a[count++] = A[y][x];
+  integer lda = m;
+  vector<float> b2;
+  b2.resize(m);
+  for (int i = 0; i < m; ++i)
+    b2[i] = b[i];
+  
+  integer ldb = m;
+  integer lwork = n + m;
+  vector<float> work;
+  work.resize(lwork);
+  integer info;
+  sgels_(&trans, &m, &n, &nrhs, &a[0], &lda, &b2[0], &ldb, &work[0],
+         &lwork, &info);
+
+  ans.resize(n);
+  for (int i = 0; i < n; ++i)
+    ans[i] = b2[i];
+#else
   // Eigen implementation
   Eigen::MatrixXd matA(m, n);
   Eigen::VectorXd vecb(m);
@@ -110,6 +149,7 @@ void Cmylapack::lls(const std::vector<std::vector<float> >& A,
 
   for (int i = 0; i < n; ++i)
     ans[i] = static_cast<float>(vecx(i));
+#endif
 }
 /*
 void Cmylapack::lls(const std::vector<std::vector<double> >& A,

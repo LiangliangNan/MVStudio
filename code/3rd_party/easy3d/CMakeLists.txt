@@ -30,6 +30,7 @@ set(EASY3D_FILEIO_SOURCES
         ${EASY3D_DIR}/fileio/image_io.cpp
         ${EASY3D_DIR}/fileio/ply_reader_writer.cpp
         ${EASY3D_DIR}/fileio/point_cloud_io.cpp
+        ${EASY3D_DIR}/fileio/point_cloud_io_ply.cpp
         ${EASY3D_DIR}/fileio/point_cloud_io_vg.cpp
         ${EASY3D_DIR}/fileio/point_cloud_io_xyz.cpp
         ${EASY3D_DIR}/fileio/surface_mesh_io.cpp

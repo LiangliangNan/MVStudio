@@ -78,11 +78,11 @@ namespace sfm {
 			return inliers;
 		}
 
-		easy3d::dvec3* k1_pts = new easy3d::dvec3[num_pts];
-		easy3d::dvec3* k2_pts = new easy3d::dvec3[num_pts];
+		easy3d::dvec3* k1_pts = new easy3d::dvec3[num_pts]();
+		easy3d::dvec3* k2_pts = new easy3d::dvec3[num_pts]();
 
-		easy3d::dvec3* k1_pts_in = new easy3d::dvec3[num_pts];
-		easy3d::dvec3* k2_pts_in = new easy3d::dvec3[num_pts];
+		easy3d::dvec3* k1_pts_in = new easy3d::dvec3[num_pts]();
+		easy3d::dvec3* k2_pts_in = new easy3d::dvec3[num_pts]();
 
 		for (int i = 0; i < num_pts; i++) {
 			int idx1 = matches[i].key_idx1;
@@ -165,8 +165,8 @@ namespace sfm {
 	{
 		int num_pts = (int)matches.size();
 
-		easy3d::dvec2* k1_pts = new easy3d::dvec2[num_pts];
-		easy3d::dvec2* k2_pts = new easy3d::dvec2[num_pts];
+		easy3d::dvec2* k1_pts = new easy3d::dvec2[num_pts]();
+		easy3d::dvec2* k2_pts = new easy3d::dvec2[num_pts]();
 
 		for (int i = 0; i < num_pts; i++) {
 			int idx1 = matches[i].key_idx1;

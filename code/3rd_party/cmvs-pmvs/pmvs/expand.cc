@@ -44,12 +44,11 @@ void Cexpand::run(void) {
   m_fm.m_pos.collectPatches(m_queue);
 
   cerr << "Expanding patches..." << flush;
-  vector<thrd_t> threads(m_fm.m_CPU);
+  vector<std::thread> threads(m_fm.m_CPU);
   for (int c = 0; c < m_fm.m_CPU; ++c)
-    thrd_create(&threads[c], &expandThreadTmp, (void*)this);
+    threads[c] = std::thread(expandThreadTmp, (void*)this);
   for (int c = 0; c < m_fm.m_CPU; ++c)
-    thrd_join(threads[c], NULL); 
-  
+    threads[c].join();  
   cerr << endl
        << "---- EXPANSION: " << (time(NULL) - starttime) << " secs ----" << endl;
 
@@ -74,21 +73,21 @@ int Cexpand::expandThreadTmp(void* arg) {
 }
 
 void Cexpand::expandThread(void) {
-  mtx_lock(&m_fm.m_lock);
+  m_fm.m_lock.lock();
   const int id = m_fm.m_count++;
-  mtx_unlock(&m_fm.m_lock);
+  m_fm.m_lock.unlock();
 
   while (1) {
     Ppatch ppatch;
     int empty = 0;
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     if (m_queue.empty())
       empty = 1;
     else {
       ppatch = m_queue.top();
       m_queue.pop();
     }
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
 
     if (empty)
       break;
@@ -261,9 +260,9 @@ int Cexpand::expandSub(const Ppatch& orgppatch, const int id,
   m_fm.m_pos.addPatch(ppatch);
 
   if (add) {
-    mtx_lock(&m_fm.m_lock);      
+    m_fm.m_lock.lock();      
     m_queue.push(ppatch);
-    mtx_unlock(&m_fm.m_lock);  
+    m_fm.m_lock.unlock();  
   }    
 
   return 0;
@@ -294,23 +293,23 @@ int Cexpand::checkCounts(Patch::Cpatch& patch) {
     const int index2 = iy * m_fm.m_pos.m_gwidths[index] + ix;
 
     int flag = 0;
-	m_fm.m_imageLocks[index].rdlock();
-    if (!m_fm.m_pos.m_pgrids[index][index2].empty())
-      flag = 1;
-	m_fm.m_imageLocks[index].unlock();
+    {
+      const std::lock_guard<std::mutex> lock(m_fm.m_imageLocks[index]);
+      if (!m_fm.m_pos.m_pgrids[index][index2].empty())
+        flag = 1;
+    }
     if (flag) {
       ++full;      ++begin;
       ++begin2;    continue;
     }
     
     //mtx_lock(&m_fm.m_countLocks[index]);
-	m_fm.m_countLocks[index].rdlock();
+    const std::lock_guard<std::mutex> lock(m_fm.m_countLocks[index]);
     if (m_fm.m_countThreshold1 <= m_fm.m_pos.m_counts[index][index2])
       ++full;
     else
       ++empty;
     //++m_fm.m_pos.m_counts[index][index2];
-	m_fm.m_countLocks[index].unlock();
     ++begin;    ++begin2;
   }
 
@@ -357,14 +356,13 @@ int Cexpand::updateCounts(const Cpatch& patch) {
       
       const int index2 = iy * m_fm.m_pos.m_gwidths[index] + ix;
       
-	  m_fm.m_countLocks[index].wrlock();
+      const std::lock_guard<std::mutex> lock(m_fm.m_countLocks[index]);
       if (m_fm.m_countThreshold1 <= m_fm.m_pos.m_counts[index][index2])
         ++full;
       else
         ++empty;
       ++m_fm.m_pos.m_counts[index][index2];
       
-	  m_fm.m_countLocks[index].unlock();
       ++begin;    ++begin2;
     }
   }
@@ -394,13 +392,12 @@ int Cexpand::updateCounts(const Cpatch& patch) {
       
       const int index2 = iy * m_fm.m_pos.m_gwidths[index] + ix;
       
-	  m_fm.m_countLocks[index].wrlock();;
+      const std::lock_guard<std::mutex> lock(m_fm.m_countLocks[index]);
       if (m_fm.m_countThreshold1 <= m_fm.m_pos.m_counts[index][index2])
         ++full;
       else
         ++empty;
       ++m_fm.m_pos.m_counts[index][index2];        
-	  m_fm.m_countLocks[index].unlock();
       ++begin;    ++begin2;
     }
   }

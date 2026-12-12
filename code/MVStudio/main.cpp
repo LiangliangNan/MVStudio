@@ -14,7 +14,8 @@
 
 
 int main(int argc, char** argv) {
-    srand(static_cast<unsigned int>(time(nullptr)));
+    // Seed with a constant, not with the clock, so every run starts in the same state.
+    srand(1);
 
     int result = EXIT_SUCCESS;
     try {

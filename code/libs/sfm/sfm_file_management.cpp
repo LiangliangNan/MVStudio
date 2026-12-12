@@ -324,7 +324,7 @@ namespace sfm {
 		if (point_constraints_)
 			delete point_constraints_;
 		int num_points = (int)point_data_.size();
-		point_constraints_ = new easy3d::dvec3[num_points];
+		point_constraints_ = new easy3d::dvec3[num_points]();
 
 		std::string line;
 		while (!input.eof()) {

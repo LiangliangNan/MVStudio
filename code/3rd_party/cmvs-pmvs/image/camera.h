@@ -9,7 +9,7 @@
 #include "../numeric/mat4.h"
 #include "../numeric/mat3.h"
 
-namespace image {
+namespace Image {
 
 class Ccamera {
  public:
@@ -136,7 +136,7 @@ float computeEPD(const TMat3<T>& F, const TVec3<T>& p0, const TVec3<T>& p1) {
 };
 
 template<class T>
-void setF(const image::Ccamera& lhs, const image::Ccamera& rhs,
+void setF(const Image::Ccamera& lhs, const Image::Ccamera& rhs,
 	  TMat3<T>& F, const int level = 0) {
   const TVec4<T>& p00 = lhs.m_projection[level][0];
   const TVec4<T>& p01 = lhs.m_projection[level][1];

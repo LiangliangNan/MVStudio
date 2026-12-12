@@ -1,5 +1,6 @@
 #include "sfm.h"
 #include <easy3d/util/logging.h>
+#include <cstdlib>
 
 namespace sfm {
 
@@ -23,6 +24,9 @@ namespace sfm {
 			LOG(ERROR) << "\'fixed_focal_length\' and \'estimate_distortion\' are incompatible" << std::endl;
 			return;
 		}
+
+		// Seed before the track step. It runs before run_sfm() and uses rand().
+		srand(1);
 
 		LOG(INFO) << "loading image names..." << std::endl;
 		load_image_names();

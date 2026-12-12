@@ -3,13 +3,30 @@
 #include <algorithm>
 #include "../numeric/mat4.h"
 #include "image.h"
+#include <setjmp.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
 
-#include <easy3d/fileio/image_io.h>
+// CImg
+#define cimg_display 0
+#if defined(PMVS_HAVE_PNG)		// See CMakeLists.txt
+#	define cimg_use_png
+#endif
+#define cimg_use_jpeg
+#if defined(PMVS_HAVE_TIFF)		// See CMakeLists.txt
+#	define cimg_use_tiff
+#endif
+//#define cimg_use_zlib
+#if defined(_DEBUG)
+#	define cimg_verbosity 2
+#else
+#	define cimg_verbosity 0
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <CImg.h>
 
 using namespace std;
-using namespace image;
+using namespace Image;
 
 /* min3 -- return minimum of 3 values */
 #define min3(a, b, c) ((a)<(b) ? ((a)<(c) ? (a) : (c)) : ((b)<(c) ? (b) : (c)))
@@ -478,24 +495,41 @@ int Cimage::readAnyImage(const std::string file,
                         std::vector<unsigned char>& image,
                         int& width, int& height, const int fast)
 {
-  int channels = 0;
-  if (!easy3d::ImageIO::load(file, image, width, height, channels, 0, false)) {
-    std::cerr << "Couldn't read image " << file << std::endl;
-    return 0;
-  }
+  // Use CImg for image loading
+  cimg_library::CImg<unsigned char> cimage;
+  try
+  {
+    cimage.load(file.c_str());	// CImg determines the file type by extension
+    if(!cimage.is_empty())
+    {
+      if(cimage.spectrum() < 3)
+      {
+        cerr << "Unsufficient components (not a color image). Component num is " << cimage.spectrum() << endl;
+        return 1;
+      }
+      width = cimage.width();
+      height = cimage.height();
+      image.resize( cimage.size() );
 
-  if (channels < 3) {
-    cerr << "Unsufficient components (not a color image). Component num is " << channels << endl;
-    return 1;
+      // CImg holds the image internally in a different order, so we need to reorder it here
+      int i = 0;
+      for(int y = 0; y < cimage.height(); y++)
+      {
+        for(int x = 0; x < cimage.width(); x++)
+        {
+          for(int c = 0; c < 3; c++)
+		  {
+            image[i] = cimage(x, y, 0, c);
+            i++;
+		  }
+		}
+	  }
+    }
   }
-
-  // Three channels per pixel; an image with four loses the alpha channel.
-  if (channels > 3) {
-    std::vector<unsigned char> rgb(std::size_t(width) * height * 3);
-    for (std::size_t i = 0; i < std::size_t(width) * height; ++i)
-      for (int c = 0; c < 3; ++c)
-        rgb[i * 3 + c] = image[i * channels + c];
-    image.swap(rgb);
+  catch(cimg_library::CImgException &e)
+  {
+    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
+	return 0;
   }
   return 1;
 }
@@ -677,14 +711,42 @@ int Cimage::readPPMImage(const std::string file,
   if (file.substr(file.length() - 3, file.length()) != "ppm")
     return 0;
 
-  int channels = 0;
-  if (!easy3d::ImageIO::load(file, image, width, height, channels, 0, false)) {
-    std::cerr << "Couldn't read image " << file << std::endl;
-    return 0;
+  // Use CImg for image loading
+  cimg_library::CImg<unsigned char> cimage;
+  try
+  {
+    cimage.load_pnm(file.c_str());
+    if(!cimage.is_empty())
+    {
+      if(cimage.spectrum() != 1
+        && cimage.spectrum() != 3)
+      {
+        cerr << "Cannot handle this component. Component num is " << cimage.spectrum() << endl;
+        return 1;
+      }
+      width = cimage.width();
+      height = cimage.height();
+      image.resize( cimage.size() );
+
+      // CImg holds the image internally in a different order, so we need to reorder it here
+      int i = 0;
+      for(int y = 0; y < cimage.height(); y++)
+      {
+        for(int x = 0; x < cimage.width(); x++)
+        {
+          for(int c = 0; c < cimage.spectrum(); c++)
+		  {
+            image[i] = cimage(x, y, 0, c);
+            i++;
+		  }
+		}
+	  }
+    }
   }
-  if (channels != 1 && channels != 3) {
-    cerr << "Cannot handle this component. Component num is " << channels << endl;
-    return 1;
+  catch(cimg_library::CImgException &e)
+  {
+    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
+	return 0;
   }
   return 1;
 }
@@ -715,31 +777,119 @@ int Cimage::writePPMImage(const std::string file,
 //----------------------------------------------------------------------
 // Jpeg functions
 //----------------------------------------------------------------------
+struct my_error_mgr {
+  struct jpeg_error_mgr pub;	/* "public" fields */
+
+  jmp_buf setjmp_buffer;	/* for return to caller */
+};
+typedef struct my_error_mgr * my_error_ptr;
+
+METHODDEF(void)
+my_error_exit (j_common_ptr cinfo)
+{
+  /* cinfo->err really points to a my_error_mgr struct, so coerce pointer */
+  my_error_ptr myerr = (my_error_ptr) cinfo->err;
+
+  /* Always display the message. */
+  /* We could postpone this until after returning, if we chose. */
+  (*cinfo->err->output_message) (cinfo);
+
+  /* Return control to the setjmp point */
+  longjmp(myerr->setjmp_buffer, 1);
+}
+
 int Cimage::readJpegImage(const std::string file,
 			  std::vector<unsigned char>& image,
 			  int& width, int& height, const int fast) {
   if (file.substr(file.length() - 3, file.length()) != "jpg")
     return 0;
 
-  int channels = 0;
-  if (!easy3d::ImageIO::load(file, image, width, height, channels, 0, false)) {
-    std::cerr << "Couldn't read image " << file << std::endl;
-    return 0;
+  // Use CImg for image loading
+  cimg_library::CImg<unsigned char> cimage;
+  try
+  {
+    cimage.load_jpeg(file.c_str());
+    if(!cimage.is_empty())
+    {
+      if(cimage.spectrum() != 1
+        && cimage.spectrum() != 3)
+      {
+        cerr << "Cannot handle this component. Component num is " << cimage.spectrum() << endl;
+        return 1;
+      }
+      width = cimage.width();
+      height = cimage.height();
+      image.resize( cimage.size() );
+
+      // CImg holds the image internally in a different order, so we need to reorder it here
+      int i = 0;
+      for(int y = 0; y < cimage.height(); y++)
+      {
+        for(int x = 0; x < cimage.width(); x++)
+        {
+          for(int c = 0; c < cimage.spectrum(); c++)
+		  {
+            image[i] = cimage(x, y, 0, c);
+            i++;
+		  }
+		}
+	  }
+    }
   }
-  if (channels != 1 && channels != 3) {
-    cerr << "Cannot handle this component. Component num is " << channels << endl;
-    return 1;
+  catch(cimg_library::CImgException &e)
+  {
+    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
+	return 0;
   }
+
   return 1;
 }
 
 void Cimage::writeJpegImage(const std::string filename,
 			    const std::vector<unsigned char>& buffer,
 			    const int width, const int height, const int flip) {
-  if (!easy3d::ImageIO::save(filename, buffer, width, height, 3, flip != 0)) {
-    fprintf(stderr, "can't write %s\n", filename.c_str());
+  const int quality = 100;
+
+  struct jpeg_compress_struct cinfo;
+  struct jpeg_error_mgr jerr;
+  /* More stuff */
+  FILE * outfile;		/* target file */
+  JSAMPROW row_pointer[1];	/* pointer to JSAMPLE row[s] */
+  int row_stride;		/* physical row width in image buffer */
+
+  cinfo.err = jpeg_std_error(&jerr);
+  jpeg_create_compress(&cinfo);
+
+  if ((outfile = fopen(filename.c_str(), "wb")) == NULL) {
+    fprintf(stderr, "can't open %s\n", filename.c_str());
     exit(1);
   }
+  jpeg_stdio_dest(&cinfo, outfile);
+
+  cinfo.image_width = width;
+  cinfo.image_height = height;
+  cinfo.input_components = 3;
+  cinfo.in_color_space = JCS_RGB;
+  jpeg_set_defaults(&cinfo);
+  jpeg_set_quality(&cinfo, quality, TRUE /* limit to baseline-JPEG values */);
+
+  jpeg_start_compress(&cinfo, TRUE);
+
+  row_stride = width * 3;	/* JSAMPLEs per row in image_buffer */
+
+  while (cinfo.next_scanline < cinfo.image_height) {
+    if (flip)
+      row_pointer[0] = (JSAMPROW)& buffer[(cinfo.image_height - 1 - cinfo.next_scanline) * row_stride];
+    else
+      row_pointer[0] = (JSAMPROW)& buffer[cinfo.next_scanline * row_stride];
+    (void) jpeg_write_scanlines(&cinfo, row_pointer, 1);
+
+  }
+
+  jpeg_finish_compress(&cinfo);
+  fclose(outfile);
+
+  jpeg_destroy_compress(&cinfo);
 }
 
 void Cimage::rgb2hs(const Vec3f& rgb, float& h, float& s) {

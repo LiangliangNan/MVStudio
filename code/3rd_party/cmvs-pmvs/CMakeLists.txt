@@ -10,18 +10,26 @@ ADD_LIBRARY(3rd_cmvs-pmvs STATIC
 
 TARGET_LINK_LIBRARIES(3rd_cmvs-pmvs
         3rd_nlopt
-        3rd_tinycthread
-        3rd_easy3d
+        jpeg
 )
 
 
 
-set(TINYCTHREAD_INCLUDE_DIR ${MVSTUDIO_THIRD_PARTY}/tinycthread)
 set(NLOPT_INCLUDE_DIR ${MVSTUDIO_THIRD_PARTY}/nlopt/src/api ${MVSTUDIO_BUILD_DIR}/3rd_party/nlopt/src/api)
 
-target_include_directories(3rd_cmvs-pmvs PRIVATE
-        ${TINYCTHREAD_INCLUDE_DIR}
+# The PMVS headers are included as <pmvs/...>, so the parent directory is public.
+target_include_directories(3rd_cmvs-pmvs PUBLIC
+        ${CMAKE_CURRENT_LIST_DIR}
         ${NLOPT_INCLUDE_DIR}
+        )
+
+target_include_directories(3rd_cmvs-pmvs PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/pmvs
+        ${CMAKE_CURRENT_LIST_DIR}/image
+        ${CMAKE_CURRENT_LIST_DIR}/numeric
+        ${MVSTUDIO_THIRD_PARTY}/cimg
+        ${MVSTUDIO_THIRD_PARTY}/jpeg
+        ${MVSTUDIO_BUILD_DIR}/3rd_party/jpeg
         ${MVSTUDIO_THIRD_PARTY}/eigen
         )
 

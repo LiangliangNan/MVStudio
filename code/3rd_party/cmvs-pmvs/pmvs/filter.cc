@@ -1,11 +1,12 @@
-#include "filter.h"
-
+#include <mutex>
+#include <thread>
+#include <deque>
+#include <numeric>
+#include <ctime>
 #include <time.h>
-
-#include "tinycthread.h"
 #include "../numeric/mylapack.h"
 #include "findMatch.h"
-
+#include "filter.h"
 
 using namespace Patch;
 using namespace PMVS3;
@@ -47,12 +48,11 @@ void Cfilter::filterOutside(void) {
   cerr << "mainbody: " << flush;
   
   m_fm.m_count = 0;
-  vector<thrd_t> threads(m_fm.m_CPU);
+  vector<std::thread> threads(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads[i], &filterOutsideThreadTmp, (void*)this);
+    threads[i] = std::thread(filterOutsideThreadTmp, (void*)this);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads[i], NULL);
-  cerr << endl;
+    threads[i].join();  cerr << endl;
 
   // delete patches with positive m_gains
   int count = 0;
@@ -99,18 +99,20 @@ float Cfilter::computeGain(const Patch::Cpatch& patch, const int lock) {
     const int index2 = iy * m_fm.m_pos.m_gwidths[index] + ix;
     
     float maxpressure = 0.0f;
-    if (lock)
-      m_fm.m_imageLocks[index].rdlock();
-    
-    for (int j = 0; j < (int)m_fm.m_pos.m_pgrids[index][index2].size(); ++j) {
-      if (!m_fm.isNeighbor(patch, *m_fm.m_pos.m_pgrids[index][index2][j],
-                           m_fm.m_neighborThreshold1))
-        maxpressure = max(maxpressure, m_fm.m_pos.m_pgrids[index][index2][j]->m_ncc -
-                          m_fm.m_nccThreshold);
+
+    {
+      std::deque<std::lock_guard<std::mutex>> guard;
+      if (lock)
+        guard.emplace_back(m_fm.m_imageLocks[index]);
+
+      for (int j = 0; j < (int)m_fm.m_pos.m_pgrids[index][index2].size(); ++j) {
+        if (!m_fm.isNeighbor(patch, *m_fm.m_pos.m_pgrids[index][index2][j],
+                             m_fm.m_neighborThreshold1))
+          maxpressure = max(maxpressure, m_fm.m_pos.m_pgrids[index][index2][j]->m_ncc -
+                            m_fm.m_nccThreshold);
+      }
     }
-    if (lock)
-      m_fm.m_imageLocks[index].unlock();
-    
+
     gain -= maxpressure;
   }
   
@@ -126,21 +128,22 @@ float Cfilter::computeGain(const Patch::Cpatch& patch, const int lock) {
     const int index2 = iy * m_fm.m_pos.m_gwidths[index] + ix;
     float maxpressure = 0.0f;      
 
-    if (lock)
-      m_fm.m_imageLocks[index].rdlock();
+    {
+      std::deque<std::lock_guard<std::mutex>> guard;
+      if (lock)
+        guard.emplace_back(m_fm.m_imageLocks[index]);
     
-    for (int j = 0; j < (int)m_fm.m_pos.m_pgrids[index][index2].size(); ++j) {
-      const float bdepth = m_fm.m_pss.computeDepth(index, m_fm.m_pos.m_pgrids[index][index2][j]->m_coord);
-      if (pdepth < bdepth &&
-          !m_fm.isNeighbor(patch, *m_fm.m_pos.m_pgrids[index][index2][j],
-                           m_fm.m_neighborThreshold1)) {
-        maxpressure = max(maxpressure,
-                          m_fm.m_pos.m_pgrids[index][index2][j]->m_ncc -
-                          m_fm.m_nccThreshold);
+      for (int j = 0; j < (int)m_fm.m_pos.m_pgrids[index][index2].size(); ++j) {
+        const float bdepth = m_fm.m_pss.computeDepth(index, m_fm.m_pos.m_pgrids[index][index2][j]->m_coord);
+        if (pdepth < bdepth &&
+            !m_fm.isNeighbor(patch, *m_fm.m_pos.m_pgrids[index][index2][j],
+                             m_fm.m_neighborThreshold1)) {
+          maxpressure = max(maxpressure,
+                            m_fm.m_pos.m_pgrids[index][index2][j]->m_ncc -
+                            m_fm.m_nccThreshold);
+        }
       }
     }
-    if (lock)
-      m_fm.m_imageLocks[index].unlock();
     
     gain -= maxpressure;
   }
@@ -148,9 +151,9 @@ float Cfilter::computeGain(const Patch::Cpatch& patch, const int lock) {
 }
 
 void Cfilter::filterOutsideThread(void) {
-  mtx_lock(&m_fm.m_lock);
+  m_fm.m_lock.lock();
   const int id = m_fm.m_count++;
-  mtx_unlock(&m_fm.m_lock);
+  m_fm.m_lock.unlock();
 
   const int size = (int)m_fm.m_pos.m_ppatches.size();  
   const int itmp = (int)ceil(size / (float)m_fm.m_CPU);
@@ -230,12 +233,11 @@ void Cfilter::filterExact(void) {
   m_removeimages.resize(psize);  m_removegrids.resize(psize);
 
   m_fm.m_count = 0;
-  vector<thrd_t> threads0(m_fm.m_CPU);
+  vector<std::thread> threads0(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads0[i], &filterExactThreadTmp, (void*)this);  
+    threads0[i] = std::thread(filterExactThreadTmp, (void*)this);  
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads0[i], NULL);
-  cerr << endl;
+    threads0[i].join();  cerr << endl;
 
   //----------------------------------------------------------------------
   for (int p = 0; p < psize; ++p) {
@@ -306,9 +308,9 @@ void Cfilter::filterExactThread(void) {
   newgrids.resize(psize);   removegrids.resize(psize);
 
   while (1) {
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     const int image = m_fm.m_count++;
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
 
     if (m_fm.m_tnum <= image)
       break;
@@ -353,7 +355,7 @@ void Cfilter::filterExactThread(void) {
     }
   }
 
-  mtx_lock(&m_fm.m_lock);
+  m_fm.m_lock.lock();
   for (int p = 0; p < psize; ++p) {
     m_newimages[p].insert(m_newimages[p].end(),
 			  newimages[p].begin(), newimages[p].end());
@@ -364,7 +366,7 @@ void Cfilter::filterExactThread(void) {
     m_removegrids[p].insert(m_removegrids[p].end(),
 			  removegrids[p].begin(), removegrids[p].end());
   }
-  mtx_unlock(&m_fm.m_lock);
+  m_fm.m_lock.unlock();
 }
 
 int Cfilter::filterExactThreadTmp(void* arg) {
@@ -376,12 +378,12 @@ void Cfilter::filterNeighborThread(void) {
   const int size = (int)m_fm.m_pos.m_ppatches.size();  
   while (1) {
     int jtmp = -1;
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     if (!m_fm.m_jobs.empty()) {
       jtmp = m_fm.m_jobs.front();
       m_fm.m_jobs.pop_front();
     }
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
     if (jtmp == -1)
       break;
 
@@ -410,9 +412,9 @@ void Cfilter::filterNeighborThread(void) {
   }
 
   /*
-  mtx_lock(&m_fm.m_lock);
+  m_fm.m_lock.lock();
   const int id = m_fm.m_count++;
-  mtx_unlock(&m_fm.m_lock);
+  m_fm.m_lock.unlock();
 
   const int size = (int)m_fm.m_pos.m_ppatches.size();  
   const int itmp = (int)ceil(size / (float)m_fm.m_CPU);
@@ -538,12 +540,11 @@ void Cfilter::filterNeighbor(const int times) {
     for (int j = 0; j < jtmp; ++j)
       m_fm.m_jobs.push_back(j);
     
-    vector<thrd_t> threads(m_fm.m_CPU);
+    vector<std::thread> threads(m_fm.m_CPU);
     for (int i = 0; i < m_fm.m_CPU; ++i)
-      thrd_create(&threads[i], &filterNeighborThreadTmp, (void*)this);
+      threads[i] = std::thread(filterNeighborThreadTmp, (void*)this);
     for (int i = 0; i < m_fm.m_CPU; ++i)
-      thrd_join(threads[i], NULL);
-    
+      threads[i].join();    
     vector<Ppatch>::iterator bpatch = m_fm.m_pos.m_ppatches.begin();
     vector<Ppatch>::iterator epatch = m_fm.m_pos.m_ppatches.end();
     vector<int>::iterator breject = m_rejects.begin();
@@ -727,12 +728,11 @@ void Cfilter::setDepthMaps(void) {
   }
   
   m_fm.m_count = 0;
-  vector<thrd_t> threads(m_fm.m_CPU);
+  vector<std::thread> threads(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads[i], &setDepthMapsThreadTmp, (void*)this);
+    threads[i] = std::thread(setDepthMapsThreadTmp, (void*)this);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads[i], NULL);
-}
+    threads[i].join();}
 
 int Cfilter::setDepthMapsThreadTmp(void* arg) {
   ((Cfilter*)arg)->setDepthMapsThread();
@@ -741,9 +741,9 @@ int Cfilter::setDepthMapsThreadTmp(void* arg) {
 
 void Cfilter::setDepthMapsThread(void) {
   while (1) {
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     const int index = m_fm.m_count++;
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
 
     if (m_fm.m_tnum <= index)
       break;
@@ -815,19 +815,17 @@ void Cfilter::setDepthMapsVGridsVPGridsAddPatchV(const int additive) {
   }
     
   m_fm.m_count = 0;
-  vector<thrd_t> threads0(m_fm.m_CPU);
+  vector<std::thread> threads0(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads0[i], &setVGridsVPGridsThreadTmp, (void*)this);  
+    threads0[i] = std::thread(setVGridsVPGridsThreadTmp, (void*)this);  
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads0[i], NULL);
-  
+    threads0[i].join();  
   m_fm.m_count = 0;
-  vector<thrd_t> threads1(m_fm.m_CPU);
+  vector<std::thread> threads1(m_fm.m_CPU);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_create(&threads1[i], &addPatchVThreadTmp, (void*)this);
+    threads1[i] = std::thread(addPatchVThreadTmp, (void*)this);
   for (int i = 0; i < m_fm.m_CPU; ++i)
-    thrd_join(threads1[i], NULL);
-}
+    threads1[i].join();}
 
 int Cfilter::setVGridsVPGridsThreadTmp(void* arg) {
   ((Cfilter*)arg)->setVGridsVPGridsThread();
@@ -845,9 +843,9 @@ void Cfilter::setVGridsVPGridsThread(void) {
   const int job = max(1, size / (noj - 1));
   
   while (1) {
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     const int id = m_fm.m_count++;
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
 
     const int begin = id * job;
     const int end = min(size, (id + 1) * job);
@@ -865,9 +863,9 @@ void Cfilter::setVGridsVPGridsThread(void) {
 
 void Cfilter::addPatchVThread(void) {
   while (1) {
-    mtx_lock(&m_fm.m_lock);
+    m_fm.m_lock.lock();
     const int index = m_fm.m_count++;
-    mtx_unlock(&m_fm.m_lock);
+    m_fm.m_lock.unlock();
     
     if (m_fm.m_tnum <= index)
       break;

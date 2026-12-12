@@ -1087,8 +1087,8 @@ namespace sfm {
 		double max_proj_error_threshold)
 	{
 		int num_points_curr = num_points;
-		easy3d::dvec3 *points_curr = new easy3d::dvec3[num_points];
-		easy3d::dvec2 *projs_curr = new easy3d::dvec2[num_points];
+		easy3d::dvec3 *points_curr = new easy3d::dvec3[num_points]();
+		easy3d::dvec2 *projs_curr = new easy3d::dvec2[num_points]();
 
 		memcpy(points_curr, points, num_points * sizeof(easy3d::dvec3));
 		memcpy(projs_curr, projs, num_points * sizeof(easy3d::dvec2));
@@ -1113,14 +1113,14 @@ namespace sfm {
 			if (!remove_outliers)
 				break;
 
-			easy3d::dvec3 *points_next = new easy3d::dvec3[num_points];
-			easy3d::dvec2 *projs_next = new easy3d::dvec2[num_points];
+			easy3d::dvec3 *points_next = new easy3d::dvec3[num_points]();
+			easy3d::dvec2 *projs_next = new easy3d::dvec2[num_points]();
 
 			int count = 0;
 			double error = 0.0;
 			std::vector<int> inliers_next;
 
-			double *errors = new double[num_points_curr];
+			double *errors = new double[num_points_curr]();
 
 			for (int i = 0; i < num_points_curr; i++) {
 				easy3d::dvec2 pr = sfm_project_final(camera, points_curr[i], 1,
