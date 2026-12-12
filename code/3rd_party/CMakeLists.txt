@@ -30,3 +30,6 @@ add_subdirectory(mvglib)
 
 # Easy3D: the data structures and the viewer. One target, 3rd_easy3d.
 add_subdirectory(easy3d)
+
+# The structure-from-motion library. It links Easy3D, SBA and the geometry helpers.
+add_subdirectory(sfm)

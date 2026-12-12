@@ -5,10 +5,10 @@
 
 #include <easy3d/util/file_system.h>
 namespace file_system = easy3d::file_system;
-#include "../sfm/progress.h"
+#include "../../3rd_party/sfm/progress.h"
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
-#include "../sfm/sfm_util.h"
+#include "../../3rd_party/sfm/sfm_util.h"
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/fileio/point_cloud_io.h>

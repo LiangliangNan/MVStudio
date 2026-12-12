@@ -5,7 +5,7 @@
 
 #include <easy3d/util/file_system.h>
 namespace file_system = easy3d::file_system;
-#include "../sfm/progress.h"
+#include "../../3rd_party/sfm/progress.h"
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
 //include the header files for SiftGPU and SiftMatchGPU

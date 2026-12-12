@@ -48,4 +48,4 @@ target_link_libraries(${PROJECT_NAME}
         3rd_mvglib
 )
 
-set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "libs")
+set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "3rd_party")

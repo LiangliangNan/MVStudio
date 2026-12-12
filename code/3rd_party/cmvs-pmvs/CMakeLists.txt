@@ -10,7 +10,7 @@ ADD_LIBRARY(3rd_cmvs-pmvs STATIC
 
 TARGET_LINK_LIBRARIES(3rd_cmvs-pmvs
         3rd_nlopt
-        jpeg
+        3rd_jpeg
 )
 
 

@@ -2,15 +2,23 @@ get_filename_component(PROJECT_NAME ${CMAKE_CURRENT_SOURCE_DIR} NAME)
 project(${PROJECT_NAME})
 
 set(${PROJECT_NAME}_HEADERS
+    dense_reconstruction.h
     icons.h
+    image_matching.h
     mvs_viewer.h
+    project.h
+    sparse_reconstruction.h
     )
 
 set(${PROJECT_NAME}_SOURCES
+    dense_reconstruction.cpp
     icons.cpp
+    image_matching.cpp
     main.cpp
     mvs_viewer.cpp
     mvs_viewer_ui.cpp
+    project.cpp
+    sparse_reconstruction.cpp
     )
 
 if (APPLE)
@@ -40,8 +48,17 @@ endif ()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "MVStudio")
 
-# 'algo' brings Easy3D (the data structures, the readers and the rendering) along.
-target_link_libraries(${PROJECT_NAME} algo 3rd_imgui)
+target_include_directories(${PROJECT_NAME} PRIVATE ${MVSTUDIO_INCLUDE_DIR})
+
+# The reconstruction code links Easy3D (the data structures, the readers and the rendering),
+# the SfM library and the SIFT feature detector.
+# nlopt and mvglib arrive with the PMVS and SfM libraries.
+target_link_libraries(${PROJECT_NAME}
+        3rd_imgui
+        3rd_sift_gpu
+        3rd_cmvs-pmvs
+        sfm
+        )
 
 # The shaders and the icons are loaded at run time from the folder 'resources' next to the
 # executable.

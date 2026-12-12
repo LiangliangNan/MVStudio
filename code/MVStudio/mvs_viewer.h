@@ -11,7 +11,7 @@
 #include <easy3d/util/logging.h>
 #include <easy3d/viewer/viewer.h>
 
-#include "../libs/sfm/progress.h"
+#include "../../3rd_party/sfm/progress.h"
 
 #include "icons.h"
 
@@ -133,6 +133,15 @@ protected:
     /** @brief Rebuilds the model of the point cloud for the viewer. */
     void update_point_model();
 
+    /** @brief Reads the camera of every image from the sparse reconstruction. */
+    void load_image_cameras();
+
+    /** @brief Draws the wireframe of every image camera. */
+    void update_cameras();
+
+    /** @brief Moves the viewer camera to the pose of one image. */
+    void look_through_image(int index);
+
     /** @brief Moves the camera so that the point cloud fills the window. */
     void fit_screen();
 
@@ -183,6 +192,17 @@ private:
 
     std::shared_ptr<easy3d::PointCloud> point_cloud_;
     easy3d::PointCloud* point_cloud_model_;
+
+    // The camera of one image, from the bundle file of the sparse reconstruction.
+    struct ImageCamera {
+        bool valid = false;
+        easy3d::mat3 R;                        // world to camera rotation
+        easy3d::vec3 t = easy3d::vec3(0.0f);   // translation
+        float fx = 0.0f, fy = 0.0f;            // focal length, in pixels
+        float cx = 0.0f, cy = 0.0f;            // principal point, in pixels
+        int width = 0, height = 0;
+    };
+    std::vector<ImageCamera> image_cameras_;
 
     // the rendering settings
     bool per_point_color_;

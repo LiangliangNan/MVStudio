@@ -17,16 +17,12 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 ### Configuration
 set(MVSTUDIO_CODE_DIR      ${CMAKE_CURRENT_LIST_DIR})
-set(MVSTUDIO_INCLUDE_DIR   ${CMAKE_CURRENT_LIST_DIR}/libs)
+set(MVSTUDIO_INCLUDE_DIR   ${CMAKE_CURRENT_LIST_DIR})
 set(MVSTUDIO_BUILD_DIR     ${CMAKE_CURRENT_BINARY_DIR})
 set(MVSTUDIO_THIRD_PARTY   ${MVSTUDIO_CODE_DIR}/3rd_party)
 
 ### third party libraries
 add_subdirectory(3rd_party)
-
-### MVStudio libraries
-add_subdirectory(libs/sfm)
-add_subdirectory(libs/algo)
 
 ### MVStudio application
 add_subdirectory(MVStudio)

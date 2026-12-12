@@ -4,7 +4,7 @@
 
 
 
-#include "../sfm/sfm.h"
+#include "../../3rd_party/sfm/sfm.h"
 
 
 #include <string>

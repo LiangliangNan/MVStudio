@@ -5,7 +5,7 @@
 
 #include <easy3d/util/file_system.h>
 namespace file_system = easy3d::file_system;
-#include "../sfm/sfm.h"
+#include "../../3rd_party/sfm/sfm.h"
 
 #include <string>
 #include <vector>

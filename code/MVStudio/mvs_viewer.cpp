@@ -8,6 +8,7 @@
 #include "mvs_viewer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -17,11 +18,13 @@
 #include <backends/imgui_impl_opengl3.h>
 
 #include <easy3d/core/point_cloud.h>
+#include <easy3d/core/quat.h>
 #include <easy3d/fileio/image_io.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/util/dialogs.h>
 #include <easy3d/util/file_system.h>
 #include <easy3d/viewer/camera.h>
+#include <easy3d/viewer/manipulated_camera_frame.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/model.h>
 #include <easy3d/viewer/opengl.h>
@@ -31,10 +34,14 @@
 // Include glfw3.h after the OpenGL definitions of Easy3D.
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
-#include "../libs/algo/dense_reconstruction.h"
-#include "../libs/algo/image_matching.h"
-#include "../libs/algo/project.h"
-#include "../libs/algo/sparse_reconstruction.h"
+// Only the declarations: stb reads the image size without decoding the image.
+#include <3rd_party/stb/stb_image.h>
+
+#include "dense_reconstruction.h"
+#include "image_matching.h"
+#include "project.h"
+#include "sparse_reconstruction.h"
+#include "../../3rd_party/sfm/sfm_util.h"
 
 
 
@@ -361,6 +368,7 @@ bool MvsViewer::open_project(const std::string& file) {
     working_directory_ = easy3d::file_system::parent_directory(file);
     selected_image_ = -1;
     clear_point_cloud();
+    load_image_cameras();
     LOG(INFO) << "project loaded" << std::endl;
     set_status("Project loaded");
     return true;
@@ -534,6 +542,7 @@ void MvsViewer::run_project_steps() {
         SparseReconstruction sparse(project_);
         sparse.apply(point_cloud_.get());
     }
+    load_image_cameras();
     update_point_model();
     fit_screen();
 
@@ -610,6 +619,7 @@ void MvsViewer::sparse_reconstruction() {
         SparseReconstruction sparse(project_);
         sparse.apply(point_cloud_.get());
 
+        load_image_cameras();
         update_point_model();
         fit_screen();
     };
@@ -669,6 +679,7 @@ void MvsViewer::update_point_model() {
 
     point_cloud_model_ = model;
     add_model(model);
+    update_cameras();
     update();
 }
 
@@ -678,6 +689,143 @@ void MvsViewer::fit_screen() {
         Viewer::fit_screen(point_cloud_model_);
         update();
     }
+}
+
+
+void MvsViewer::load_image_cameras() {
+    image_cameras_.clear();
+    if (project_)
+        image_cameras_.assign(project_->images.size(), ImageCamera());
+
+    if (!project_ || project_->images.empty())
+        return;
+    if (!easy3d::file_system::is_file(project_->sfm_out_file))
+        return;
+
+    std::vector<sfm::camera_params_t> cameras;
+    std::vector<sfm::point_t> points;
+    sfm::read_bundle_file(project_->sfm_out_file, cameras, points);
+
+    // The bundle file stores no image names, so the list file gives the order.
+    std::vector<std::string> files;
+    if (easy3d::file_system::is_file(project_->sfm_list_file))
+        sfm::read_list_file(project_->sfm_list_file, files);
+
+    for (std::size_t i = 0; i < cameras.size(); ++i) {
+        int index = -1;
+        if (i < files.size()) {
+            const std::string name = easy3d::file_system::simple_name(files[i]);
+            for (std::size_t j = 0; j < project_->images.size(); ++j) {
+                if (easy3d::file_system::simple_name(project_->images[j].file) == name) {
+                    index = static_cast<int>(j);
+                    break;
+                }
+            }
+        }
+        if (index < 0 && i < project_->images.size())
+            index = static_cast<int>(i);
+        if (index < 0)
+            continue;
+
+        ImageCamera& camera = image_cameras_[index];
+        camera.valid = true;
+        camera.fx = camera.fy = static_cast<float>(cameras[i].f);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                camera.R(r, c) = static_cast<float>(cameras[i].R[3 * r + c]);
+        camera.t = easy3d::vec3(static_cast<float>(cameras[i].t[0]),
+            static_cast<float>(cameras[i].t[1]), static_cast<float>(cameras[i].t[2]));
+
+        int width = 0, height = 0, channels = 0;
+        if (stbi_info(project_->images[index].file.c_str(), &width, &height, &channels) != 0) {
+            camera.width = width;
+            camera.height = height;
+        }
+        else {
+            camera.width = 640;
+            camera.height = 480;
+        }
+        camera.cx = 0.5f * camera.width;
+        camera.cy = 0.5f * camera.height;
+    }
+}
+
+
+void MvsViewer::update_cameras() {
+    if (!point_cloud_model_)
+        return;
+
+    easy3d::LinesDrawable* lines = point_cloud_model_->lines_drawable("image cameras");
+    if (!lines) {
+        lines = point_cloud_model_->add_lines_drawable("image cameras");
+        lines->set_default_color(easy3d::vec3(0.0f, 0.0f, 1.0f));
+    }
+
+    // The frusta take a small part of the scene.
+    float size = 1.0f;
+    const float diagonal = point_cloud_model_->bounding_box().diagonal();
+    if (diagonal > 0.0f)
+        size = 0.05f * diagonal;
+
+    std::vector<easy3d::vec3> vertices;
+    for (const ImageCamera& camera : image_cameras_) {
+        if (!camera.valid)
+            continue;
+
+        const easy3d::mat3 Rt = easy3d::transpose(camera.R);
+        const easy3d::vec3 center = -Rt * camera.t;
+
+        const float u[4] = { 0.0f, static_cast<float>(camera.width),
+            static_cast<float>(camera.width), 0.0f };
+        const float v[4] = { 0.0f, 0.0f,
+            static_cast<float>(camera.height), static_cast<float>(camera.height) };
+        easy3d::vec3 corner[4];
+        for (int i = 0; i < 4; ++i) {
+            // The bundle camera looks along -Z, and y points up in its frame.
+            const easy3d::vec3 ray((u[i] - camera.cx) / camera.fx,
+                -(v[i] - camera.cy) / camera.fy, -1.0f);
+            corner[i] = center + size * (Rt * ray);
+        }
+        for (int i = 0; i < 4; ++i) {
+            vertices.push_back(center);
+            vertices.push_back(corner[i]);
+            vertices.push_back(corner[i]);
+            vertices.push_back(corner[(i + 1) % 4]);
+        }
+    }
+
+    lines->update_vertex_buffer(vertices);
+    update();
+}
+
+
+void MvsViewer::look_through_image(int index) {
+    if (index < 0 || index >= static_cast<int>(image_cameras_.size()))
+        return;
+
+    const ImageCamera& pose = image_cameras_[index];
+    if (!pose.valid)
+        return;
+
+    // The bundle rotation maps world coordinates to camera coordinates.
+    const easy3d::mat3 Rt = easy3d::transpose(pose.R);
+    const easy3d::vec3 right = Rt * easy3d::vec3(1.0f, 0.0f, 0.0f);
+    const easy3d::vec3 up = Rt * easy3d::vec3(0.0f, 1.0f, 0.0f);
+    const easy3d::vec3 back = Rt * easy3d::vec3(0.0f, 0.0f, 1.0f);
+    const easy3d::vec3 position = -Rt * pose.t;
+
+    easy3d::mat3 rotation;
+    rotation.set_col(0, right);
+    rotation.set_col(1, up);
+    rotation.set_col(2, back);
+    easy3d::quat orientation;
+    orientation.set_from_rotation_matrix(rotation);
+
+    camera()->frame()->setPosition(position);
+    camera()->frame()->setOrientation(orientation);
+    if (pose.height > 0 && pose.fy > 0.0f)
+        camera()->setFieldOfView(2.0f * std::atan(pose.height / (2.0f * pose.fy)));
+    update();
 }
 
 

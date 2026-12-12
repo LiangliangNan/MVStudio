@@ -17,7 +17,7 @@
 
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
-#include "../libs/algo/project.h"
+#include "project.h"
 
 
 
@@ -162,8 +162,11 @@ void MvsViewer::draw_image_panel() {
             const ProjectImage& image = project_->images[i];
             const std::string label = easy3d::file_system::simple_name(image.file) + (image.ignored ? "  (ignored)" : "");
             ImGui::PushID(i);
-            if (ImGui::Selectable(label.c_str(), selected_image_ == i))
+            if (ImGui::Selectable(label.c_str(), selected_image_ == i)) {
                 selected_image_ = i;
+                // Show the scene from the view of this image, when its camera is known.
+                look_through_image(i);
+            }
             ImGui::PopID();
         }
     }
