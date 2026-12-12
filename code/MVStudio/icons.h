@@ -1,6 +1,11 @@
 #ifndef MVSTUDIO_ICONS_H
 #define MVSTUDIO_ICONS_H
 
+/**
+ * @file icons.h
+ * @brief The icons of the toolbar, drawn as OpenGL textures inside ImGui buttons.
+ */
+
 #include <string>
 
 /**

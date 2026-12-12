@@ -1,3 +1,30 @@
+/*
+ * Bundle adjustment and camera geometry helpers.
+ *
+ * The file has two parts.
+ *
+ * Part 1 (this block): the wrapper of the SBA library. It packs the cameras and
+ *   the 3D points into one parameter vector, hands the reprojection routine to
+ *   sba_motstr_levmar() and copies the refined values back. It also holds the
+ *   projection routines that SBA calls.
+ *
+ * Part 2 (after the second group of includes): the per-camera refinement with
+ *   cminpack (lmdif), the camera initialisation, the projection-matrix search for
+ *   a new camera, and the two-view triangulation of a point.
+ *
+ * Conventions used everywhere in this file:
+ *  - A camera rotates the world by R and translates by t, so a point b gives
+ *    b_cam = R * b + t. The camera looks along -Z.
+ *  - When 'explicit_camera_centers' is set, t holds the camera center C and a
+ *    point gives b_cam = R * (b - C).
+ *  - The image point is p = (-b_cam.x / b_cam.z, -b_cam.y / b_cam.z) * f.
+ *  - f is in pixels. k[0] and k[1] are the two radial distortion coefficients of
+ *    the forward model p = p * (1 + k0 * r^2 + k1 * r^4), with r measured in
+ *    units of 1 / f.
+ *  - Image coordinates follow Bundler: the origin is the image center and the
+ *    y axis points up.
+ */
+
 #include "bundle_adjustment.h"
 #include <algorithm>
 #include "../../3rd_party/mvglib/matrix_driver.h"
@@ -5,9 +32,19 @@
 
 
 
+/* Scale the focal length and the distortion before SBA sees them. SBA works
+ * better when every parameter is close to 1, so the focal length is divided by
+ * 1000 (f_scale) and the distortion is multiplied by 5 (k_scale). The scales are
+ * undone after the solve. */
 #define TEST_FOCAL
+
+/* Number of standard deviations used by the outlier test of a camera. */
 #define NUM_STDDEV			2.0 // 3.0 // 6.0
+
+/* Number of bins of the error histogram that is built for the log. */
 #define NUM_ERROR_BINS			10
+
+/* A projection matrix is accepted only if RANSAC finds more inliers than this. */
 #define MIN_INLIERS_EST_PROJECTION	6 /* 7 */ /* 30 */ /* This constant needs adjustment */
 
 
@@ -15,6 +52,8 @@
 namespace sfm {
 
 
+	/* The context that SBA passes back to the projection routine. All pointers
+	 * point into the arrays of bundle_adjustment(). */
 	typedef struct {
 		int num_cameras;               /* Number of cameras */
 		int num_points;                /* Number of points */
@@ -35,6 +74,9 @@ namespace sfm {
 
 
 
+	/* State shared with the residual routine of cminpack. cminpack has no user
+	 * pointer in the interface we use, so the data lives in these file globals.
+	 * Only one camera is refined at a time, so this is safe. */
 	static int global_num_points = 0;
 	static sfm_global_t *global_params = NULL;
 	static easy3d::dvec3 *global_points = NULL;
@@ -47,6 +89,13 @@ namespace sfm {
 
 
 
+	/* Reprojection routine for the iterative refinement of a single camera
+	 * (camera_refine below), not for SBA. j is 0, i is the point index, x is the
+	 * 7 or 9 camera parameters, bi the 3D point and xij the image point.
+	 *
+	 * The parameter vector x is: [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ].
+	 * t is the camera center, w the rotation correction (axis * angle) applied to
+	 * the rotation of the camera, f the focal length and k the radial distortion. */
 	static void sfm_project_point(int j, int i, double *aj, double *bi,
 		double *xij, void *adata)
 	{
@@ -72,7 +121,8 @@ namespace sfm {
 			K[0] = K[4] = aj[6];
 		}
 
-		/* Compute translation, rotation update */
+		/* Split the parameter vector: translation (camera center), rotation
+		 * correction and, after them, the focal length and the distortion. */
 		dt = aj + 0;
 		w = aj + 3;
 
@@ -82,10 +132,12 @@ namespace sfm {
 #endif
 
 		if (globs->estimate_distortion == 0) {
+			/* Pinhole camera: only the rotation changes. */
 			sfm_project(globs->init_params + j, K, w, dt, bi, xij,
 				globs->explicit_camera_centers);
 		}
 		else {
+			/* Strong lens: rotate first, then add the radial distortion. */
 			double Rnew[9];
 			rot_update(globs->init_params->R, w, Rnew);
 			sfm_project_rd(globs->init_params + j, K, aj + 7,
@@ -94,6 +146,16 @@ namespace sfm {
 	}
 
 
+	/* Residual routine for lmdif: refine the pose, the focal length and the
+	 * distortion of one camera with the 3D points fixed.
+	 *
+	 * fvec holds two residuals (dx, dy) per point, then the constraint residuals:
+	 * one for the focal length and, when the distortion is estimated, one for each
+	 * distortion coefficient. The constraint residuals are zero when the value
+	 * equals its target, so they simply pull the value back to that target.
+	 *
+	 * cminpack calls this with iflag == 0 at the start of each iteration, which is
+	 * where the running sums are reset. */
 	void camera_refine_residual(const int *m, const int *n,
 		double *x, double *fvec, int *iflag)
 	{
@@ -122,6 +184,10 @@ namespace sfm {
 			}
 		}
 
+		/* Soft constraint on the focal length: the residual grows with the
+		 * distance from the initial focal length. The weight is scaled by the number
+		 * of points, so the constraint keeps the same strength relative to the data
+		 * when the number of points changes. */
 		if (global_constrain_focal == 1) {
 			double focal_diff = global_init_focal - x[6];
 			fvec[2 * global_num_points] =
@@ -171,12 +237,27 @@ namespace sfm {
 	}
 
 
-	/* Refine the position of a single camera */
+	/* Refine the pose of a single camera, and optionally its focal length and its
+	 * radial distortion, with cminpack. The 3D points do not move.
+	 *
+	 * num_points   number of 2D-3D pairs
+	 * points       the 3D points
+	 * projs        the measured image points, in pixels, y up
+	 * params       the camera; it is updated in place
+	 * adjust_focal when non-zero, the focal length is a free parameter
+	 * estimate_distortion when non-zero, k0 and k1 are free parameters
+	 *
+	 * The solver starts from the current values. The constraints of the camera
+	 * (params->constrained, params->constraints, params->weights) are turned into
+	 * extra residuals of the least-squares problem. */
 	void camera_refine(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
 		camera_params_t *params, int adjust_focal,
 		int estimate_distortion)
 	{
 		if (adjust_focal) {
+			/* 7 parameters, or 9 when the distortion is estimated:
+			 * [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ]. The rotation correction w starts
+			 * at zero, because the current rotation is the starting point. */
 			int num_camera_params = 7;
 			double x[9] = { params->t[0], params->t[1], params->t[2],
 				0.0, 0.0, 0.0, params->f, params->k[0], params->k[1] };
@@ -203,6 +284,9 @@ namespace sfm {
 			global_projections = projs;
 			global_round = 0;
 
+			/* Turn the focal constraint of the camera into a residual. The weight
+			 * is multiplied by the number of points, so it stays comparable to the
+			 * sum of the point residuals. */
 			if (params->constrained[6]) {
 				printf("[camera_refine] Constraining focal length to %0.3f "
 					"(weight: %0.3f)\n",
@@ -222,15 +306,23 @@ namespace sfm {
 			}
 
 			if (estimate_distortion) {
+				/* Weak pull of k0 and k1 towards zero, so they cannot run away
+				 * when the images do not need much distortion. */
 				global_constrain_rd_weight = 0.05 * num_points;
 				// 1.0e-1 * num_points;
 			}
 
+			/* Number of residuals: two per point, plus the focal constraint, plus
+			 * two distortion constraints. lmdif stops when the relative change of
+			 * the cost falls below 1.0e-12. */
 			lmdif_driver2((void*)camera_refine_residual,
 				2 * num_points + focal_constraint +
 				2 * estimate_distortion,
 				num_camera_params, x, 1.0e-12);
 
+			/* Copy the result back: the translation is absolute, the rotation is
+			 * the old one with the correction applied, the focal length is the new
+			 * value. */
 			/* Copy out the parameters */
 			memcpy(params->t, x + 0, 3 * sizeof(double));
 			rot_update(params->R, x + 3, Rnew);
@@ -243,6 +335,8 @@ namespace sfm {
 			}
 		}
 		else {
+			/* Fixed focal length: only the pose moves. The parameter vector is
+			 * [ t0 t1 t2 | w0 w1 w2 ]. */
 			double x[6] = { params->t[0], params->t[1], params->t[2],
 				0.0, 0.0, 0.0 };
 			double Rnew[9];
@@ -278,6 +372,14 @@ namespace sfm {
 	}
 
 
+	/* Project one 3D point with the final camera of the refinement.
+	 *
+	 * params  the camera (R, t, f, k, or the known intrinsics)
+	 * pt      the 3D point, in the world frame
+	 * explicit_camera_centers  when set, t is the camera center
+	 * undistort  when set, the radial distortion k is applied to the projection
+	 *
+	 * Returns the image point in pixels, with y up. */
 	easy3d::dvec2 sfm_project_final(camera_params_t *params, easy3d::dvec3 pt,
 		int explicit_camera_centers, int undistort) {
 		double b_cam[3], b_proj[3];
@@ -307,10 +409,13 @@ namespace sfm {
 			b_proj[0] /= -b_proj[2];
 			b_proj[1] /= -b_proj[2];
 
-			if (undistort) {
-				double rsq =
-					(b_proj[0] * b_proj[0] + b_proj[1] * b_proj[1]) /
-					(params->f * params->f);
+							if (undistort) {
+					/* Same forward polynomial as the solver: the radius is measured
+					 * in units of 1 / f, so the coefficients do not depend on the
+					 * image size. */
+					double rsq =
+						(b_proj[0] * b_proj[0] + b_proj[1] * b_proj[1]) /
+						(params->f * params->f);
 				double factor = 1.0 + params->k[0] * rsq + params->k[1] * rsq * rsq;
 
 				b_proj[0] *= factor;
@@ -345,7 +450,13 @@ namespace sfm {
 
 
 	/* Compute an updated rotation matrix given the initial rotation (R)
-	* and the correction (w) */
+	* and the correction (w).
+	*
+	* w is a rotation vector: its direction is the axis and its length is the
+	* angle in radians. The function applies Rodrigues' formula,
+	* Rnew = R * (I + sin(t) * N + (1 - cos(t)) * N * N), where N is the skew
+	* matrix of the unit axis. The correction is applied on the left, so it is a
+	* rotation in the camera frame. A zero w copies R. */
 	void rot_update(double *R, double *w, double *Rnew)
 	{
 		double theta, sinth, costh, n[3];
@@ -388,6 +499,15 @@ namespace sfm {
 	}
 
 
+	/* Project one point with a rotated camera and a pinhole model.
+	 *
+	 * init   the camera that holds R and t
+	 * K      3x3 intrinsics (only K[0] is used)
+	 * w      rotation correction, applied to init->R
+	 * dt     camera center (or translation)
+	 * b      the 3D point
+	 * p      the output image point
+	 * explicit_camera_centers  when set, dt is the camera center */
 	void sfm_project(camera_params_t *init, double *K,
 		double *w, double *dt, double *b, double *p,
 		int explicit_camera_centers)
@@ -452,6 +572,19 @@ namespace sfm {
 
 
 
+	/* Project one point with a pinhole model and radial distortion.
+	 *
+	 * init   the camera (only t and the known intrinsics are used)
+	 * K      3x3 intrinsics
+	 * k      the two distortion coefficients (or a pointer offset into the
+	 *        parameter vector)
+	 * R      the rotation to use, already updated
+	 * dt     camera center (or translation)
+	 * b      the 3D point
+	 * p      the output image point
+	 * undistort  when non-zero, apply the forward polynomial
+	 *            p = p * (1 + k0 * r^2 + k1 * r^4), r in units of 1 / f
+	 * explicit_camera_centers  when set, dt is the camera center */
 	void sfm_project_rd(camera_params_t *init, double *K, double *k,
 		double *R, double *dt, double *b, double *p,
 		int undistort, int explicit_camera_centers)
@@ -531,6 +664,8 @@ namespace sfm {
 
 
 
+	/* Allocate memory and stop the program when the allocation fails. The
+	 * 'where' text goes into the error message, so the caller can be found. */
 	static void *safe_malloc(int n, char *where)
 	{
 		void *mem = malloc(n);
@@ -551,9 +686,23 @@ namespace sfm {
 		return mem;
 	}
 
+	/* Cache of the rotations of the last call. SBA asks for the projection of
+	 * many points of the same camera with the same parameters, and rotating the
+	 * camera again for every point is expensive. The cache keeps the rotation
+	 * vector and the rotation matrix of each camera, and is rebuilt only when the
+	 * rotation vector changes. */
 	static double *global_last_ws = NULL;
 	static double *global_last_Rs = NULL;
 
+	/* Reprojection routine that SBA calls during the iteration. This is the
+	 * fastest path: it uses the rotation cache and applies the distortion only
+	 * when the bundle estimates it.
+	 *
+	 * j     camera index
+	 * i     point index
+	 * aj    the camera parameters, cnp values
+	 * bi    the 3D point
+	 * xij   the output image point */
 	static void sfm_project_point3(int j, int i, double *aj, double *bi,
 		double *xij, void *adata)
 	{
@@ -607,6 +756,8 @@ namespace sfm {
 			globs->explicit_camera_centers);
 	}
 
+	/* Same as sfm_project_point3(), but the 3D point comes from the point array
+	 * of the context. SBA uses this form when the points do not move. */
 	static void sfm_project_point3_mot(int j, int i, double *aj,
 		double *xij, void *adata)
 	{
@@ -617,8 +768,38 @@ namespace sfm {
 	}
 
 
+/* The sba library version 1.2.1 changed the signature of the levmar calls:
+ * the 2 element 'jac_pattern' argument was removed and the options array grew.
+ * The code below keeps both forms. */
 #define SBA_V121
 
+	/* Run the sparse bundle adjustment on all cameras and all points.
+	 *
+	 * num_pts            number of 3D points
+	 * num_cameras        number of cameras
+	 * ncons              number of camera constraints per camera
+	 * vmask              visibility mask, one byte per (point, camera) pair
+	 * projections        measured image points, two doubles per visible pair
+	 * est_focal_length   when non-zero, each camera gets its own focal length
+	 * const_focal_length when non-zero, all cameras share one focal length
+	 *                    (not implemented)
+	 * undistort          when non-zero, each camera also gets k0 and k1
+	 * explicit_camera_centers  when non-zero, t is the camera center
+	 * init_camera_params cameras in and out
+	 * init_pts           3D points in and out
+	 * use_constraints    when non-zero, apply the camera constraints
+	 * use_point_constraints when non-zero, apply the point constraints
+	 * pt_constraints     constraint position of every point (0,0,0 means none)
+	 * pt_constraint_weight weight of the point constraints
+	 * fix_points         when non-zero, only the cameras move
+	 * eps2               relative stopping threshold of the solver
+	 * Vout..Wout         output of the SVD, used to reject ill-conditioned points
+	 *
+	 * The camera parameter vector of one camera has this layout:
+	 *   [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ]
+	 * t and w are the translation and the rotation correction. f is present when
+	 * the focal length is estimated, k0 and k1 when the distortion is estimated.
+	 * After the cameras come three values per point. */
 	void bundle_adjustment(int num_pts, int num_cameras, int ncons,
 		char *vmask,
 		double *projections,
@@ -660,9 +841,14 @@ namespace sfm {
 
 		point_constraints_t *point_constraints = NULL;
 
+		/* The focal length enters the solver in thousands of pixels and the
+		 * distortion is multiplied by 5, so both are of order one. The original
+		 * values are restored at the end. */
 		const double f_scale = 0.001;
 		const double k_scale = 5.0;
 
+		/* Number of parameters of one camera: pose, then focal length, then
+		 * distortion. */
 		if (est_focal_length)
 			cnp = 7;
 		else
@@ -732,6 +918,9 @@ namespace sfm {
 			params[base + 3 * i + 2] = init_pts[i].z;
 		}
 
+		/* Options of the SBA solver: initial damping, minimum and maximum damping
+		 * and the stopping tests. opts[2] holds the relative error threshold that
+		 * the caller passes in. */
 		opts[0] = 1.0e-3;
 		opts[1] = 1.0e-10; // 1.0e-15;
 		opts[2] = eps2; // 0.0;  // 1.0e-10; // 1.0e-15;
@@ -747,7 +936,11 @@ namespace sfm {
 		// opts[2] = 1.0e-8;
 
 		// #ifndef SBA_V121
-		/* Create the constraints */
+		/* Copy the camera constraints into the arrays that SBA expects. A
+		 * constraint is a target value plus a weight. When the focal length or the
+		 * distortion are scaled above, the target and the weight must be scaled in
+		 * the same way: the weight of a scaled value x' = s * x grows with
+		 * 1 / s^2, because the residual is weight * (x' - target'). */
 		if (use_constraints) {
 			constraints =
 				(camera_constraints_t *)
@@ -784,6 +977,8 @@ namespace sfm {
 		}
 		// #endif
 
+		/* Point constraints pull a 3D point to a fixed position. A constraint
+		 * of (0, 0, 0) means that the point is free. */
 		if (use_point_constraints) {
 			point_constraints =
 				(point_constraints_t *)
@@ -808,6 +1003,9 @@ namespace sfm {
 			}
 		}
 
+		/* Fill the context that the projection routine reads. The camera array is
+		 * the one of the caller, so the projection routine always sees the initial
+		 * rotations and the translations. */
 		/* Fill global param struct */
 		global_params.num_cameras = num_cameras;
 		global_params.num_points = num_pts;
@@ -838,7 +1036,10 @@ namespace sfm {
 				init_camera_params[i].R, 9 * sizeof(double));
 		}
 
-		/* Run sparse bundle adjustment */
+		/* Run the sparse bundle adjustment. SBA solves the normal equations with
+		 * the Schur complement: it factorises the camera block first and then
+		 * eliminates the points, which is what makes a large number of points
+		 * affordable. When fix_points is set, only the cameras move. */
 #define MAX_ITERS 150 // 256
 #define VERBOSITY 1
 
@@ -882,6 +1083,10 @@ namespace sfm {
 		printf("[run_sfm] Number of iterations: %d\n", (int)info[5]);
 		printf("info[6] = %0.3f\n", info[6]);
 
+		/* Copy the result back into the cameras. The parameter vector holds the
+		 * absolute translation and center, not an increment. The rotation is the
+		 * old rotation with the correction w applied on the left. The focal length
+		 * and the distortion are divided by their scale. */
 		/* Copy out the params */
 		for (j = 0; j < num_cameras; j++) {
 			double *dt = params + cnp * j + 0;
@@ -995,6 +1200,8 @@ namespace sfm {
 		}
 #endif /* DEBUG_SFM */
 
+		/* Free the temporary arrays. SBA copies what it needs, so nothing of it
+		 * stays alive after the call. */
 		free(params);
 
 		// #ifndef SBA_V121
@@ -1028,10 +1235,20 @@ namespace sfm {
 
 
 
+/* -----------------------------------------------------------------------------
+ * Part 2: camera refinement, camera initialisation and two-view geometry.
+ * -------------------------------------------------------------------------- */
+
 #include "../../3rd_party/mvglib/qsort.h"
 #include "../../3rd_party/mvglib/triangulate.h"
 namespace sfm {
 
+	/* Put a camera into the neutral state: identity rotation, no movement, zero
+	 * focal length, no distortion and no constraints. When the image carries known
+	 * intrinsics, they are copied into K_known and k_known.
+	 *
+	 * data    the image of the camera
+	 * camera  the camera to fill */
 	void initialize_camera_parameters(const ImageData &data, camera_params_t &camera)
 	{
 		matrix_ident(3, camera.R);
@@ -1064,6 +1281,7 @@ namespace sfm {
 
 
 
+	/* Compare two doubles for qsort(). */
 	static int compare_doubles(const void *d1, const void *d2)
 	{
 		double a = *(double *)d1;
@@ -1074,6 +1292,26 @@ namespace sfm {
 		return 0;
 	}
 
+	/* Refine one camera on its 2D-3D pairs and drop the pairs that do not fit.
+	 *
+	 * The camera is first refined with the focal length and the distortion fixed.
+	 * Then the refinement runs again with the requested freedom, and the points
+	 * whose reprojection error is above a threshold are removed. The loop repeats
+	 * until no point is removed.
+	 *
+	 * data      the image of the camera (its constraints are used)
+	 * num_points number of 2D-3D pairs
+	 * points    the 3D points
+	 * projs     the measured image points, in pixels, y up
+	 * pt_idxs   index of every point, only used in the log messages
+	 * camera    the camera, updated in place
+	 * error_out when not NULL, receives the mean reprojection error
+	 * adjust_focal, estimate_distortion  freedom of the refinement
+	 * remove_outliers when false, the loop stops after one refinement
+	 * min_proj_error_threshold, max_proj_error_threshold  bounds of the outlier
+	 *      threshold, in pixels
+	 *
+	 * Returns the indices of the points that stay in the camera. */
 	std::vector<int> refine_camera_parameters(const ImageData &data,
 		int num_points,
 		easy3d::dvec3 *points, easy3d::dvec2 *projs,
@@ -1100,7 +1338,9 @@ namespace sfm {
 
 		int round = 0;
 
-		/* First refine with the focal length fixed */
+		/* First refine with the focal length fixed and no distortion. The pose is
+		 * usually close to the truth already, so this only cleans the detection
+		 * noise before the focal length is allowed to move. */
 		camera_refine(num_points_curr, points_curr, projs_curr, camera, 0, 0);
 
 		while (1) {
@@ -1137,12 +1377,15 @@ namespace sfm {
 			printf("[RefineCameraParameters] Error: %0.3f\n",
 				error / num_points_curr);
 
-			/* Sort and histogram errors */
+			/* Sort and histogram errors. The 95th percentile is a robust estimate of
+			 * the error of the good points, which is not pulled up by the outliers. */
 			double med = kth_element_copy(num_points_curr,
 				static_cast<int>(std::lround(0.95 * num_points_curr)),
 				errors);
 
-			/* We will tolerate any match with projection error < 8.0 */
+			/* We will tolerate any match with projection error < 8.0. The threshold
+			 * follows the data, but it is clamped, so a bad camera cannot accept a
+			 * very large error. */
 			double threshold = 1.2 * NUM_STDDEV * med; /* k * stddev */
 			threshold = std::min(std::max(threshold, min_proj_error_threshold), max_proj_error_threshold);
 
@@ -1199,6 +1442,8 @@ namespace sfm {
 			points_curr = points_next;
 			projs_curr = projs_next;
 
+			/* When no point was removed, the camera and the inliers agree, and
+			 * the loop can stop. */
 			if (count == num_points_curr)
 				break;  /* We're done */
 
@@ -1226,6 +1471,17 @@ namespace sfm {
 	}
 
 
+	/* Force the intrinsics to have a positive focal length, and recompute the pose
+	 * from the projection matrix and the corrected intrinsics.
+	 *
+	 * P      3x4 projection matrix, in and out (its scale may change sign)
+	 * K      3x3 intrinsics, in and out
+	 * R      3x3 rotation, output
+	 * t      3 translation, output
+	 *
+	 * The decomposition K * [R | t] is not unique: the sign of K can be flipped
+	 * together with a flip of R, and the third axis can be negated alone. The
+	 * function removes the ambiguity, so that f is positive. */
 	void fix_intrinsics(double *P, double *K, double *R, double *t) {
 		/* Check the parity along the diagonal */
 		int neg = (K[0] < 0.0) + (K[4] < 0.0) + (K[8] < 0.0);
@@ -1276,6 +1532,23 @@ namespace sfm {
 
 
 
+	/* Find the camera of an image from its 2D-3D pairs and check the result.
+	 *
+	 * A 3x4 projection matrix is first found by RANSAC (find_projection_3x4_ransac)
+	 * and split into K, R and t with an RQ decomposition. The pose is then tested
+	 * on every pair: the points that reproject well are inliers, the points far
+	 * behind the camera are counted, and when almost every point lies behind the
+	 * camera, the solution is rejected as mirrored.
+	 *
+	 * num_points, points_solve, projs_solve  the 2D-3D pairs
+	 * idxs_solve    index of every pair, only used in the log messages
+	 * K, R, t       the camera, output
+	 * proj_estimation_threshold  RANSAC and inlier threshold, in pixels
+	 * proj_estimation_threshold_weak  threshold of the weak inliers, in pixels
+	 * inliers, inliers_weak, outliers  indices of the pairs, output
+	 *
+	 * Returns false when no projection matrix is found, when it has too few
+	 * inliers, or when the camera points away from the scene. */
 	bool find_and_verify_camera(int num_points, easy3d::dvec3 *points_solve, easy3d::dvec2 *projs_solve,
 		int *idxs_solve,
 		double *K, double *R, double *t,
@@ -1308,6 +1581,8 @@ namespace sfm {
 			return false;
 		}
 
+		/* Split the projection matrix into K and R with an RQ decomposition. The
+		 * translaton is the fourth column of P, kept in tinit by fix_intrinsics(). */
 		double KRinit[9], Kinit[9], Rinit[9], tinit[3];
 		memcpy(KRinit + 0, P + 0, 3 * sizeof(double));
 		memcpy(KRinit + 3, P + 4, 3 * sizeof(double));
@@ -1334,6 +1609,8 @@ namespace sfm {
 		Rinit[3], Rinit[4], Rinit[5], tinit[1],
 		Rinit[6], Rinit[7], Rinit[8], tinit[2] };
 
+		/* Test every pair. A point behind the camera makes the projection
+		 * meaningless, so those points are counted separately. */
 		int num_behind = 0;
 		for (int j = 0; j < num_points; j++) {
 			double p[4] = {
@@ -1391,7 +1668,18 @@ namespace sfm {
 	}
 
 
-	/* Triangulate two points */
+	/* Triangulate two points.
+	 *
+	 * p, q             the image points in the two cameras, in pixels, y up
+	 * c1, c2           the two cameras
+	 * proj_error       output, the mean reprojection error in pixels
+	 * in_front         output, true when the point is in front of both cameras
+	 * angle            output, the angle between the two rays, in degrees
+	 * explicit_camera_centers  when set, t is the camera center
+	 *
+	 * The image points are first converted to normalized coordinates, and the
+	 * radial distortion is undone, so the triangulation itself is a plain pinhole
+	 * intersection. A small angle means a badly conditioned point. */
 	easy3d::dvec3 triangulate(easy3d::dvec2 p, easy3d::dvec2 q,
 		camera_params_t c1, camera_params_t c2,
 		double &proj_error, bool &in_front, double &angle,
@@ -1444,6 +1732,8 @@ namespace sfm {
 			pt = ::triangulate(p_norm, q_norm, c1.R, t1, c2.R, t2, &proj_error);
 		}
 
+		/* The triangulation returns a squared error in normalized coordinates.
+		 * Scale it to pixels with the mean focal length. */
 		proj_error = (c1.f + c2.f) * 0.5 * sqrt(proj_error * 0.5);
 
 		/* Check cheirality */

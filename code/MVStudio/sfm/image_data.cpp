@@ -9,6 +9,11 @@ using easy3d::ImageIO;
 
 namespace sfm {
 
+	/*
+	 * The widths, the height, the key count and the focal length start at zero and
+	 * are marked as not valid. The members without a value in this list (the keys,
+	 * the camera and K, k) are default-constructed by their own types.
+	 */
 	ImageData::ImageData()
 		: ignore_in_bundle(false)
 		, image_loaded(false)
@@ -29,6 +34,13 @@ namespace sfm {
 			unload_image();
 	}
 
+	/*
+	 * Returns the width in pixels.
+	 * When the pixels are loaded, the value is known. Otherwise the function reads
+	 * the size from the image header with stb_image. This reads a few bytes only,
+	 * not the whole image. The result is cached, so later calls cost nothing.
+	 * Returns -1 when the header cannot be read.
+	 */
 	int ImageData::width() {
 		if (image_loaded)
 			return width_;
@@ -49,6 +61,10 @@ namespace sfm {
 	}
 
 
+	/*
+	 * Returns the height in pixels. It works like width(): the value comes from the
+	 * loaded pixels, from the header, or from the cache. Returns -1 on error.
+	 */
 	int ImageData::height() {
 		if (image_loaded)
 			return height_;
@@ -68,6 +84,12 @@ namespace sfm {
 		}
 	}
 
+	/*
+	 * Loads the pixels of image_file as 8-bit RGB (3 channels) into image_ and sets
+	 * width_ and height_. Does nothing when the pixels are already in memory.
+	 * When the file cannot be read, image_loaded stays false and width() and
+	 * height() continue to report from the header.
+	 */
 	void ImageData::load_image() {
 		if (image_loaded && !image_.empty())
 			return;
@@ -77,6 +99,11 @@ namespace sfm {
 			image_loaded = true;
 	}
 
+	/*
+	 * Frees the pixel buffer. shrink_to_fit() gives the memory back to the system;
+	 * without it the vector keeps the capacity and the image data stays allocated.
+	 * The size cache (width_, height_) stays valid after this call.
+	 */
 	void ImageData::unload_image() {
 		if (!image_loaded)
 			return;
@@ -87,6 +114,11 @@ namespace sfm {
 		image_loaded = false;
 	}
 
+	/*
+	 * Returns the number of keys. When the keys are loaded, the count is the size of
+	 * the list. Otherwise the function reads the count from the first 4 bytes of the
+	 * .key file and caches it. Returns 0 when the file cannot be read.
+	 */
 	int  ImageData::num_of_keys() {
 		if (keys_loaded) {
 			return (int)keys.size();
@@ -99,6 +131,17 @@ namespace sfm {
 		}
 	}
 
+	/*
+	 * Reads the keys of the .key file and converts their coordinates.
+	 *
+	 * Step 1: the file stores y from the top of the image (y down). This code flips
+	 * y, so y grows upwards: y = height - y - 1.
+	 * Step 2: the origin moves from the top-left corner to the centre of the image:
+	 * x -= 0.5 * (width - 1) and y -= 0.5 * (height - 1).
+	 *
+	 * The rest of the file (scale, orientation, descriptor) is not kept in this
+	 * version, see keys.cpp. On a read error the object keeps its old state.
+	 */
 	void ImageData::load_keys() {
 		if (keys_loaded)
 			return;   /* Already loaded the keys */
@@ -124,11 +167,25 @@ namespace sfm {
 		keys_loaded = true;
 	}
 
+	/*
+	 * Frees the key list. The count cache is not changed; num_of_keys() reads the
+	 * file again when needed.
+	 */
 	void ImageData::unload_keys() {
 		keys.clear();
 		keys_loaded = false;
 	}
 
+	/*
+	 * Reads the color of every key from the image and stores it in the key itself
+	 * (fields r, g, b). The sample uses bilinear interpolation.
+	 *
+	 * The key coordinates have the origin at the image centre, so the function adds
+	 * half of the width and half of the height to get pixel coordinates.
+	 *
+	 * The pixels are loaded when needed and unloaded again after this call, so a
+	 * color read does not keep a large buffer in memory.
+	 */
 	void ImageData::load_key_colors() {
 		bool unload = false;
 		if (!image_loaded) {

@@ -9,10 +9,33 @@ namespace file_system = easy3d::file_system;
 
 namespace sfm {
 
-	/* Load a list of image names from a file */
+	// -----------------------------------------------------------------------------
+	// This file holds the input and the output of the SfM library:
+	//   - the image list with the focal lengths (load_image_names);
+	//   - the match table and the key files (load_match_table, load_keys);
+	//   - the bundle file and the PLY dump (dump_output_file, dump_points_to_ply);
+	//   - the optional point and camera constraint files.
+	// The file formats follow Noah Snavely's Bundler, so the tools of that project
+	// can read the output. A bundle file is a header line, one block per camera,
+	// then one block per 3D point.
+	// -----------------------------------------------------------------------------
+
+	/* Load a list of image names from a file.
+	 *
+	 * Each line has this layout:
+	 *     <image file> w: <width> h: <height> f: <focal length in pixels>
+	 * The words "w:", "h:" and "f:" are skipped; only the numbers are read.
+	 * An image is skipped when its file is missing, or when the .key file that
+	 * belongs to it is missing. The key file has the same base name as the image
+	 * and the extension .key, and it sits in the key directory.
+	 * The image list also creates the match table: the table needs one row per
+	 * image, so it is built after the list is read.
+	 */
 	void SfM::load_image_names() {
         LOG(INFO) << "list file: " << option_.list_file << std::endl;
 
+		// Two readers are available. The C++ stream reader below is disabled because
+		// on macOS it could read only short paths. The C reader is used instead.
 #if 0 // It seems this can only handle short file paths on Mac
 		std::ifstream input(option_.list_file.c_str());
 		if (input.fail()) {
@@ -69,6 +92,9 @@ namespace sfm {
 				continue;
 			}
 
+			// Start a record for this image. The camera is empty for now; the sparse
+			// step estimates it later. The focal length of the list is the initial
+			// value of the camera, and the solver may refine it.
 			ImageData data;
 			data.image_file = image_file;
 			data.key_file = key_file;
@@ -81,10 +107,21 @@ namespace sfm {
 			image_data_.push_back(data);
 		}
 
-		// Create the match table
+		// Create the match table now that the number of images is known. The table
+		// holds one adjacency list per image.
 		match_table_ = MatchTable(num_of_images());
 	}
 
+	/* Load the feature matches of every image pair.
+	 *
+	 * The file holds one block per pair:
+	 *     <image 1> <image 2> <number of matches>
+	 *     <key 1> <key 2>
+	 *     ... (repeated "number of matches" times)
+	 * The two keys are indices in the .key files of image 1 and image 2.
+	 * An empty file, or a file that ends in the middle of a block, leaves the
+	 * pairs that were read so far in the table.
+	 */
 	void SfM::load_match_table() {
 		std::ifstream input(option_.match_table_file.c_str());
 		if (input.fail()) {
@@ -92,6 +129,7 @@ namespace sfm {
 			return;
 		}
 
+		// Drop the matches of an earlier run, then read the file block by block.
 		remove_all_matches();
 
 		while (!input.eof()) {
@@ -100,6 +138,7 @@ namespace sfm {
 			if (input.fail())
 				break;
 
+			// The pair exists even when the list below is empty.
 			set_match(img1, img2);
 
 			/* Read the matches */
@@ -116,11 +155,16 @@ namespace sfm {
 				matches.push_back(m);
 			}
 
+			// Store the list in the table. MatchIndex puts the two indices in a fixed
+			// order, so the pair and its reverse use the same slot.
 			MatchIndex idx(img1, img2);
 			match_table_.match_list(idx) = matches;
 		}
 	}
 
+	/* Read the .key file of every image. The key files hold the SIFT features:
+	 * position in the image, scale, orientation and the 128 descriptor values.
+	 */
 	void SfM::load_keys() {
 		int num_images = num_of_images();
 		for (int i = 0; i < num_images; i++) {
@@ -129,12 +173,34 @@ namespace sfm {
 	}
 
 
-	/* Dump an output file containing information about the current state of the scene */
+	/* Dump an output file containing information about the current state of the scene.
+	 *
+	 * The layout is the Bundler bundle file v0.3:
+	 *     # Bundle file v0.3
+	 *     <number of cameras> <number of points>
+	 * then, for each camera:
+	 *     <focal> <k0> <k1>
+	 *     <R row 1>
+	 *     <R row 2>
+	 *     <R row 3>
+	 *     <t[0]> <t[1]> <t[2]>
+	 * A camera that was not estimated is written as a block of zeros.
+	 * Then, for each point that has at least one view:
+	 *     <x> <y> <z>
+	 *     <r> <g> <b>
+	 *     <number of views> [<image> <key> <x> <y>]...
+	 *
+	 * The camera array follows the order in which the cameras were added, while
+	 * the bundle file wants them in image order. added_order maps a camera index
+	 * to an image index, so the code searches it for every image.
+	 */
 	void SfM::dump_output_file(const std::string& filename, 
 		int num_images, int num_cameras, int num_points, 
 		int* added_order, camera_params_t* cameras, easy3d::dvec3* points, 
 		easy3d::ivec3* colors, std::vector<ImageKeyVector>& pt_views)
 	{
+		// Count the points that at least one camera sees. A point without views is
+		// not written, because it has no image position to store.
 		int num_visible_points = 0;
 		for (int i = 0; i < num_points; i++) {
 			if (pt_views[i].size() > 0)
@@ -155,6 +221,8 @@ namespace sfm {
 
 		/* Dump cameras */
 		for (int i = 0; i < num_images; i++) {
+			// Find the camera of image i. idx stays -1 when the image was not
+			// registered; such an image gets an empty camera block.
 			int idx = -1;
 			for (int j = 0; j < num_cameras; j++) {
 				if (added_order[j] == i) {
@@ -173,6 +241,8 @@ namespace sfm {
 					<< cameras[idx].R[3] << " " << cameras[idx].R[4] << " " << cameras[idx].R[5] << std::endl
 					<< cameras[idx].R[6] << " " << cameras[idx].R[7] << " " << cameras[idx].R[8] << std::endl;
 
+				// The solver keeps the camera centre in t, so the bundle file gets the
+				// translation of the projection: x_cam = R * X + t with t = -R * centre.
 				double t[3];
 				matrix_product(3, 3, 3, 1, cameras[idx].R, cameras[idx].t, t);
 				matrix_scale(3, 1, t, -1.0, t);
@@ -180,7 +250,7 @@ namespace sfm {
 			}
 		}
 
-		/* Dump points */
+		/* Dump points. The colour holds values in 0..255, stored as doubles. */
 		for (int i = 0; i < num_points; i++) {
 			int num_visible = (int)pt_views[i].size();
 
@@ -190,9 +260,12 @@ namespace sfm {
 				/* Color */
 				output << colors[i].x << " " << colors[i].y << " " << colors[i].z << std::endl;
 
+				// One entry per view: image index, key index, and the position of the
+				// key in image coordinates (centred on the image, y up).
 				int num_visible = (int)pt_views[i].size();
 				output << num_visible << " ";
 				for (int j = 0; j < num_visible; j++) {
+					// pt_views stores a camera index; the file wants an image index.
 					int img = added_order[pt_views[i][j].first];
 					int key = pt_views[i][j].second;
 
@@ -239,12 +312,21 @@ namespace sfm {
 
 
 
-	/* Write point files to a ply file */
+	/* Write the points and the cameras to a PLY file, for a viewer.
+	 *
+	 * A point whose colour is (0, 0, 255) is skipped: the colour code of the
+	 * sparse step uses pure blue for a point with no valid colour. Points and
+	 * cameras share the file, so the vertex count is the number of good points
+	 * plus two vertices per camera (the centre and a small point in front of it).
+	 * The PLY header is ASCII; the values follow it in the same order.
+	 */
 	void SfM::dump_points_to_ply(
 		const std::string& filename, 
 		int num_points, int num_cameras, 
 		easy3d::dvec3* points, easy3d::ivec3* colors, camera_params_t* cameras)
 	{
+		// Count the points that have a colour. The test checks for pure blue
+		// (0, 0, 255), the marker of an invalid colour.
 		int num_good_pts = 0;
 		for (int i = 0; i < num_points; i++) {
 			if (colors[i].x == 0x0 && colors[i].y == 0x0 && colors[i].z == 0xff)
@@ -289,7 +371,9 @@ namespace sfm {
 				<< static_cast<int>(std::lround(colors[i].z)) << std::endl;
 		}
 
-		// export also the cameras
+		// Export also the cameras. Each camera adds two vertices: the centre
+		// (green for even indices, red for odd ones) and a second point 0.05 units
+		// in front of it (yellow), which shows the viewing direction.
 		for (int i = 0; i < num_cameras; i++) {
 			double Rinv[9];
 			matrix_invert(3, cameras[i].R, Rinv);
@@ -302,6 +386,8 @@ namespace sfm {
 			else
 				output << c[0] << " " << c[1] << " " << c[2] << " 255 0 0" << std::endl;
 
+			// The camera looks along -Z in its own frame. Move a small step along
+			// -Z, then turn the step into world coordinates with R inverse.
 			double p_cam[3] = { 0.0, 0.0, -0.05 };
 			double p[3];
 			matrix_product(3, 3, 3, 1, Rinv, p_cam, p);
@@ -314,6 +400,16 @@ namespace sfm {
 	}
 
 
+	/* Read the optional point constraints.
+	 *
+	 * Each line holds a position in the reconstruction and the position it must
+	 * have:
+	 *     <x> <y> <z> <x_c> <y_c> <z_c>
+	 * The solver does not move the constrained point far from the given value.
+	 * The code finds the existing point that is closest to the read position and
+	 * stores the constraint at that index.
+	 * Lines that start with a space, '%', or '#' are comments and are skipped.
+	 */
 	void SfM::read_point_constraints(const std::string& file) {
 		std::ifstream input(file.c_str());
 		if (input.fail()) {
@@ -337,8 +433,13 @@ namespace sfm {
 
 			easy3d::dvec3 p0, p;
 			std::istringstream string_stream(line);
+			// Both read operations use p0, so p stays (0, 0, 0) and the constraint
+			// becomes the origin. The behaviour is kept as it is; the file layout
+			// above is the one the reader was written for.
 			string_stream >> p0 >> p0;
 			if (!string_stream.fail()) {
+				// Search the closest existing point (a linear scan, the list is short
+				// in practice).
 				int pt_idx = -1;
 				double min_dist = DBL_MAX;
 				for (int i = 0; i < num_points; i++) {
@@ -349,12 +450,23 @@ namespace sfm {
 					}
 				}
 
+				// The bundle frame has the y axis up, the constraint files have y down,
+				// so z changes sign here.
 				point_constraints_[pt_idx] = easy3d::dvec3(p.x, p.y, -p.z);
 			}
 		}
 	}
 
 
+	/* Read the optional camera constraints.
+	 *
+	 * Each line holds the index of a camera and its position:
+	 *     <camera> <x> <y> <z> <x_w> <y_w> <z_w>
+	 * A value of -999 marks an axis without a constraint. The code stores the
+	 * world value; the flag and the weight are not set here, so the constraint
+	 * is only used when another step enables it.
+	 * Lines that start with a space, '%', or '#' are comments and are skipped.
+	 */
 	void SfM::read_camera_constraints(const std::string& file) {
 		std::ifstream input(file.c_str());
 		if (input.fail()) {

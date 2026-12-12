@@ -1,3 +1,19 @@
+/**
+ * @file image_matching.cpp
+ * @brief Implements the SIFT key point extraction and the SIFT image matching.
+ *
+ * @details Two steps:
+ *      1. extract_key_points() runs SiftGPU on every image. For each image it writes
+ *         <keys>/<name>.key (the key points and the descriptors) and appends one line to
+ *         the image list file: "<absolute path> w: <width> h: <height> f: <focal>".
+ *      2. match_key_points() runs SiftMatchGPU on every image pair and writes the match
+ *         table. Each pair is two lines: "<i>   <j>" and the number of matches, then one
+ *         line "<key index in i> <key index in j>" per match, then an empty line.
+ *
+ *      The sparse reconstruction reads both files. The image order of the list file and
+ *      the order of the matches is the order of project_->images, without the ignored
+ *      images.
+ */
 
 #include "image_matching.h"
 
@@ -5,7 +21,7 @@
 
 #include <easy3d/util/file_system.h>
 namespace file_system = easy3d::file_system;
-#include "../../3rd_party/sfm/progress.h"
+#include "sfm/progress.h"
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
 //include the header files for SiftGPU and SiftMatchGPU
@@ -15,8 +31,24 @@ namespace file_system = easy3d::file_system;
 #include <algorithm>
 
 
+/**
+ * @brief The key points and the descriptors of one image, kept in memory between the
+ *      extraction step and the matching step.
+ * @details Avoids reading the .key files back from the disk before matching.
+ */
+struct ImageFeature {
+	std::vector<SiftGPU::SiftKeypoint>	keys;         ///< The key points: position, scale, orientation.
+	std::vector<float>			descriptors;  ///< 128 floats per key, in the same order as keys.
+};
+
+/// The keys of every image, in the order of project_->images. Filled by extract_key_points().
+std::vector<ImageFeature>  image_features;
 
 
+/**
+ * @brief Keeps the project that holds the images and the folders of the keys.
+ * @param proj The project. It must stay alive while this object runs.
+ */
 ImageMatching::ImageMatching(Project* proj)
 	: project_(proj)
 {
@@ -26,15 +58,12 @@ ImageMatching::~ImageMatching() {
 }
 
 
-struct ImageFeature {
-	std::vector<SiftGPU::SiftKeypoint>	keys;
-	std::vector<float>			descriptors;
-};
 
-std::vector<ImageFeature>  image_features;
-
-
-
+/**
+ * @brief Runs the two steps, one after the other, and logs the time of each.
+ * @details Leaves the step when the project is invalid. The functions that follow log
+ *      their own errors and return without throwing.
+ */
 void ImageMatching::apply() {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
@@ -56,12 +85,27 @@ void ImageMatching::apply() {
 
 
 
+/**
+ * @brief Detects SIFT key points in every image; writes the .key files and the list file.
+ * @details For each image of the project that is not ignored:
+ *      - runs SiftGPU on the image file;
+ *      - saves the keys to <keys>/<image name>.key;
+ *      - appends "<path> w: <w> h: <h> f: <f>" to the list file. The focal length is
+ *        not read from the image: it is estimated as 1.2 * max(width, height), the same
+ *        rule as the Bundler examples for images without EXIF data;
+ *      - keeps the keys and the descriptors in image_features for the matching step.
+ *
+ *      An image that SiftGPU cannot process is marked as ignored in the project, so the
+ *      remaining steps skip it. A canceled progress stops the loop and leaves the files
+ *      that are already written.
+ */
 void ImageMatching::extract_key_points() {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
 		return;
 	}
 
+	// The list file is written from the start: it stays in the order of project_->images.
 	std::ofstream output(project_->sfm_list_file.c_str());
 	if (output.fail()) {
 		LOG(ERROR) << "could not write focal length file \'" << project_->sfm_list_file << "\'" << std::endl;
@@ -78,26 +122,25 @@ void ImageMatching::extract_key_points() {
         return;
 	}
 
+	// The SiftGPU options:
+	//   -fo -1    start at octave -1, so small images still give enough keys;
+	//   -v 0      no screen output (the log takes the important lines);
+	//   -tc2 7680 soft limit of 7680 features per image (the GPU memory stays bounded);
+	//   -b        bundle the descriptors as bytes, the layout that matching expects;
+	//   -nomc     do not shrink the image to fit the GPU memory.
 	const char* argv[] = { "-fo", "-1", "-v", "0", "-tc2", "7680", "-b", "-nomc" };
-	//-fo -1    staring from -1 octave 
-	//-v 1      only print out # feature and overall time
-	//-tc <num> set a soft limit to number of detected features
-	// NEW: by default SiftGPU will try to fit the cap of GPU memory, and reduce the working 
-	// dimension so as to not allocate too much. This feature can be disabled by -nomc
 	int argc = sizeof(argv) / sizeof(argv[0]);
 	sift->ParseParam(argc, const_cast<char**>(argv));
-	//sift->SetMaxDimension(8000);
 
-	///////////////////////////////////////////////////////////////////////
-	//Only the following parameters can be changed after initialization (by calling ParseParam). 
-	//-dw, -ofix, -ofix-not, -fo, -unn, -maxd, -b
-	//to change other parameters at runtime, you need to first unload the dynamically loaded library
-	//reload the library, then create a new siftgpu instance
+	// Only -dw, -ofix, -ofix-not, -fo, -unn, -maxd and -b can change after ParseParam.
+	// For any other option the library must be unloaded and a new instance created.
+	//sift->SetMaxDimension(8000);
 
 	image_features.clear();
 
 	LOG(INFO) << project_->images.size() << " images in the project" << std::endl;
 
+	// One progress step per project image, ignored images included, so the count matches.
 	ProgressLogger progress(int(project_->images.size()));
 	for (std::size_t i = 0; i < project_->images.size(); ++i) {
 		if (progress.is_canceled()) {
@@ -108,9 +151,8 @@ void ImageMatching::extract_key_points() {
 		if (project_->images[i].ignored)
 			continue;
 
-		//Create a context for computation, and SiftGPU will be initialized automatically 
-		//The same context can be used by SiftMatchGPU.
-		// Liangliang: I already have a OpenGL context. Just use it.
+		// SiftGPU needs the legacy OpenGL functions; the viewer runs the step inside a
+		// context that has them (see MvsViewer::with_legacy_context()).
 		if (sift->CreateContextGL() == SiftGPU::SIFTGPU_NOT_SUPPORTED) {
 			LOG(ERROR) << "SiftGPU not supported" << std::endl;
 			break;
@@ -118,14 +160,17 @@ void ImageMatching::extract_key_points() {
 
 		const std::string& name = project_->images[i].file;
 		if (!sift->RunSIFT(name.c_str())) {
+			// The file is missing or cannot be decoded: drop the image from the project.
 			LOG(WARNING) << "processing image \'" << file_system::simple_name(name) << "\' failed" << std::endl;
 			project_->set_ignore_image(name, true);
 			continue;
 		}
 
+		// One .key file per image, named after the image.
 		std::string sift_file = project_->sfm_keys_dir + '/' + file_system::base_name(name) + ".key";
 		sift->SaveSIFT(sift_file.c_str());
 
+		// The size is the size that SiftGPU worked on (after any internal rescaling).
 		int image_width, image_height;
 		sift->GetImageDimension(image_width, image_height);
 		float focal_length_in_pixels = 1.2f * std::max(image_width, image_height);
@@ -136,12 +181,13 @@ void ImageMatching::extract_key_points() {
 		int num = sift->GetFeatureNum();	// get feature count
 		LOG(INFO) << file_system::simple_name(name) << ": " << num << " key points" << std::endl;
   
+		// Read the keys back from the GPU: faster than reading the .key file again.
 		std::vector<SiftGPU::SiftKeypoint> keys;
 		std::vector<float> descriptors;
 
 		if (num > 0) {
 			keys.resize(num);
-			descriptors.resize(num * 128);
+			descriptors.resize(num * 128);   // 128 floats per descriptor
 			//reading back feature vectors is faster than writing files
 			//if you don't need keys or descriptors, just put NULLs here
 			sift->GetFeatureVector(&keys[0], &descriptors[0]);
@@ -162,6 +208,17 @@ void ImageMatching::extract_key_points() {
 }
 
 
+/**
+ * @brief Matches the descriptors of every image pair and writes the match table.
+ * @details The match table has one record per pair (i < j, all pairs, not only the
+ *      neighbours): a line with the two image indices, a line with the match count, one
+ *      line per match with the two key indices, then an empty line. Pairs whose match
+ *      list the sparse reconstruction rejects (fewer than min_num_feat_matches) are still
+ *      written; the reconstruction applies that minimum.
+ *
+ *      The image indices are indices into image_features, that is, into the list file,
+ *      not necessarily the indices in project_->images.
+ */
 void ImageMatching::match_key_points() {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
@@ -186,6 +243,7 @@ void ImageMatching::match_key_points() {
 	//call matcher->SetMaxSift() to change the limit before calling setdescriptor
 
 	int num = (int)image_features.size();
+	// One progress step per image pair: n*(n-1)/2.
 	ProgressLogger progress(num * (num - 1) / 2);
 
 	for ( int i = 0; i < num; ++i) {
@@ -193,7 +251,7 @@ void ImageMatching::match_key_points() {
 		const std::vector<float>& descriptors1 = image_features[i].descriptors;
 		int num1 = (int)keys1.size();
 		if (num1 == 0)
-			continue;
+			continue;   // an image without keys has no pair
 
 		for ( int j = i+1; j < num; ++j) {
 			const std::vector<SiftGPU::SiftKeypoint>& keys2 = image_features[j].keys;
@@ -215,13 +273,12 @@ void ImageMatching::match_key_points() {
 				break;
 			}
 
-			//Set descriptors to match, the first argument must be either 0 or 1
-			//if you want to use more than 4096 or less than 4096
-			//call matcher->SetMaxSift() to change the limit before calling setdescriptor
+			// Load the two descriptor sets. The first argument is the slot: 0 or 1.
 			matcher->SetDescriptors(0, num1, &descriptors1[0]); //image 1
 			matcher->SetDescriptors(1, num2, &descriptors2[0]); //image 2
  
-			//match and get result.    
+			// The default thresholds of SiftMatchGPU apply (see SiftGPU.h).
+			// match_buf[k] is the pair (key index in image i, key index in image j).
             int(*match_buf)[2] = new int[num1][2];
 			//use the default thresholds. Check the declaration in SiftGPU.h
 			int num_match = matcher->GetSiftMatch(num1, match_buf);
@@ -237,7 +294,7 @@ void ImageMatching::match_key_points() {
 				output << id1 << " " << id2 << " " << std::endl;
 
 			}
-			output << std::endl;
+			output << std::endl;   // the empty line closes the record
 
 			delete[] match_buf;
 
@@ -245,6 +302,7 @@ void ImageMatching::match_key_points() {
 		}
 	}
 
+	// The keys are no longer needed: the match table holds the indices.
 	image_features.clear();
 	delete matcher;
 }

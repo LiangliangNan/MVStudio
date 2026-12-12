@@ -6,12 +6,39 @@
 
 namespace sfm {
 
+	// -----------------------------------------------------------------------------
+	// This file builds the tracks. A track is one 3D point seen by several
+	// images: a list of (image, key) pairs that belong to the same feature.
+	// Tracks start as connected groups of matches, and a breadth first search
+	// over the match table finds them. The tracks then replace the raw matches:
+	// a match is accepted only when a track explains it.
+	// -----------------------------------------------------------------------------
+
+	/* Order two matches by the key index in the first image.
+	 *
+	 * The match lists are sorted with this rule, so that equal_range can search
+	 * for the matches of one key with a binary search.
+	 */
 	static bool CompareFirst(const KeypointMatch &k1, const KeypointMatch &k2) {
 		return (k1.key_idx1 < k2.key_idx1);
 	}
 
 
-	/* Compute a set of tracks that explain the matches */
+	/* Compute a set of tracks that explain the matches.
+	 *
+	 * The method walks the match graph: it starts at a key that was not visited
+	 * yet, looks for its matches in the neighbour images, and continues with the
+	 * matched keys (breadth first search). The visited group is one track. A
+	 * track needs at least two views, because one view alone gives no 3D point.
+	 *
+	 * new_image_start is the first image that was not registered before the last
+	 * bundle adjustment. A new image may only connect to other new images, so the
+	 * old tracks keep their shape and the new images join them through the old
+	 * ones. Pass 0 to allow every connection.
+	 *
+	 * The method ends by rebuilding the match table: a pair of images is matched
+	 * only when a track sees both, and repeats and inconsistent links disappear.
+	 */
 	void SfM::compute_tracks(int new_image_start)
 	{
 		int num_images = num_of_images();
@@ -27,6 +54,8 @@ namespace sfm {
 			image_data_[i].key_flags.resize(num_features);
 		}
 
+		// Sort every match list by the key of the first image. The search below
+		// uses equal_range, which needs the sorted order.
 		for (int i = 0; i < num_images; i++) {
 			MatchTable::MatchAdjList::iterator iter;
 			for (iter = match_table_.begin(i); iter != match_table_.end(i); iter++) {
@@ -60,7 +89,8 @@ namespace sfm {
 				if (image_data_[i].key_flags[j])
 					continue; // already visited this feature
 
-				/* Reset flags */
+				/* Reset flags. touched holds the images marked during the previous
+				 * search, so clearing it is cheaper than clearing all images. */
 				int num_touched = (int)touched.size();
 				for (int k = 0; k < num_touched; k++)
 					img_marked[touched[k]] = false;
@@ -87,6 +117,9 @@ namespace sfm {
 					KeypointMatch dummy;
 					dummy.key_idx1 = f1;
 
+					// start_idx records the first allowed neighbour image; the loop
+					// below keeps the original rule and visits every neighbour of the
+					// current image.
 					int start_idx;
 					/* Limit new images to point only to other new images */
 					if (img1 >= new_image_start) {
@@ -121,7 +154,9 @@ namespace sfm {
 						assert((p.first)->key_idx1 == f1);
 						int idx2 = (p.first)->key_idx2;
 
-						/* Check if we visited this point already */
+						/* Check if we visited this point already. key_flags holds one
+						 * entry per key of the image, and stays set once a track used
+						 * the key, so a key joins one track only. */
 						assert(idx2 < image_data_[k].num_of_keys());
 
 						if (image_data_[k].key_flags[idx2])
@@ -137,6 +172,7 @@ namespace sfm {
 					}
 				} /* while loop */
 
+				// Two views are the minimum for a track; one view gives no depth.
 				if (features.size() >= 2) {
 					//LOG(INFO) << "point with " << features.size() << " projections found" << std::endl;
 					tracks.push_back(TrackData(features));
@@ -160,7 +196,10 @@ namespace sfm {
 		LOG(INFO) << "clearing match lists..." << std::endl;
 
 
-		/* Create the new consistent match lists */
+		/* Create the new consistent match lists.
+		 * Each image keeps two parallel lists: the track index of every visible
+		 * point, and the key index of that point in the image. The two lists have
+		 * the same length, and the same position describes the same view. */
 		LOG(INFO) << "creating consistent match lists..." << std::endl;
 
 		int num_pts = pt_idx;
@@ -183,7 +222,9 @@ namespace sfm {
 
 		//////////////////////////////////////////////////////////////////////////
 
-		/* Set match flags */
+		/* Set match flags.
+		 * A pair of images is matched when one track sees both images. The two
+		 * directions are both set, because later steps look up either order. */
 		remove_all_matches();
 
 		int num_tracks = (int)track_data_.size();
@@ -208,6 +249,10 @@ namespace sfm {
 	}
 
 
+	/* Store the track index in every key of an image.
+	 * The keys were loaded before, and the visible lists were filled by
+	 * compute_tracks. A key without a track keeps its old value.
+	 */
 	void SfM::set_tracks(int image) {
 		LOG(INFO) << "setting tracks for image " << image << std::endl;
 
@@ -229,7 +274,10 @@ namespace sfm {
 
 
 
-	/* Return the intersection of two int vectors */
+	/* Return the intersection of two int vectors.
+	 * A hash set holds the values of the first vector, then the values of the
+	 * second vector are tested against it. The output keeps the order of v2.
+	 */
 	static std::vector<int> vector_intersection(const std::vector<int> &v1, const std::vector<int> &v2)
 	{
 		std::unordered_set<int> seen;
@@ -253,6 +301,12 @@ namespace sfm {
 	}
 
 
+	/* Rebuild the match list of one pair from the tracks.
+	 * A track that both images see gives one match: the two keys of the track.
+	 * The method assumes that the visible lists are sorted by track index, which
+	 * is how compute_tracks fills them; equal_range then finds the key of a
+	 * track by a binary search.
+	 */
 	void SfM::set_matches_from_tracks(int img1, int img2) {
 		std::vector<int> &tracks1 = image_data_[img1].visible_points;
 		std::vector<int> &tracks2 = image_data_[img2].visible_points;
@@ -294,6 +348,12 @@ namespace sfm {
 	}
 
 
+	/* Count the tracks that both images see.
+	 * The extra field of a track is used as a temporary mark: 0 for a track of
+	 * image 2, then 1 for a track of image 1. The marks of image 1 are added up,
+	 * so the sum is the number of shared tracks. The marks of image 2 are left
+	 * at 0, which makes this cheap to call many times.
+	 */
 	int SfM::get_num_track_matches(int img1, int img2)
 	{
 		const std::vector<int> &tracks1 = image_data_[img1].visible_points;

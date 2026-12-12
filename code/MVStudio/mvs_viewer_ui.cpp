@@ -23,12 +23,17 @@
 
 namespace {
 
+    // The flags of the three areas of the interface. Each area is a window that the user
+    // cannot move, resize, scroll or hide, and that never covers the others.
     const ImGuiWindowFlags kFixedWindowFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     // A vertical line between the groups of the toolbar buttons.
+    //
+    // The line is drawn at the current cursor position, then a space of 12 x 48 pixels keeps
+    // the next button away from it. The buttons of the toolbar are 48 pixels high.
     void toolbar_separator() {
         ImGui::SameLine();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -39,6 +44,8 @@ namespace {
         ImGui::SameLine();  // the buttons after the separator stay on the same line
     }
 
+    // A small color square that opens the color picker when the user clicks it.
+    // Returns true when the color changes.
     bool color_button(const char* id, easy3d::vec3& color) {
         return ImGui::ColorEdit3(id, &color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
     }
@@ -46,6 +53,8 @@ namespace {
 } // namespace
 
 
+// Draws the three areas of the window, in this order: toolbar, panel, status bar.
+// The About window is drawn last, so it stays on top of the others.
 void MvsViewer::draw_ui() {
     // No input while a computation runs.
     if (busy_)
@@ -63,6 +72,9 @@ void MvsViewer::draw_ui() {
 }
 
 
+// Draws the bar at the top of the window. It holds the buttons of the project on the left,
+// the three steps of the reconstruction in the middle, and the view buttons on the right.
+// A button is disabled when its action cannot run: no project, or a missing earlier step.
 void MvsViewer::draw_toolbar() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
@@ -78,6 +90,7 @@ void MvsViewer::draw_toolbar() {
     if (icons::button("##open", icon_open_, "Open", true))
         open_project_dialog();
 
+    // Save needs a project; New and Open always work.
     ImGui::SameLine();
     if (icons::button("##save", icon_save_, "Save", project_ != nullptr))
         save_project();
@@ -85,15 +98,31 @@ void MvsViewer::draw_toolbar() {
     toolbar_separator();
 
     // The steps need a project, and each step needs the result of the step before it.
-    if (icons::button("##match", icon_match_, "Match", project_ != nullptr))
+    // A button is enabled only when its step can run; the tooltip of a disabled button says
+    // which result is missing.
+    // The action does not run here: it is stored and runs after this frame is drawn, so
+    // the window can show the progress of the work.
+    const bool match_ready = can_match();
+    if (icons::button("##match", icon_match_,
+            match_ready ? "Image matching (SIFT)"
+                        : "Image matching: open a project with at least 3 images",
+            match_ready))
         pending_action_ = [this] { image_matching(); };
 
     ImGui::SameLine();
-    if (icons::button("##sparse", icon_sparse_, "Sparse", project_ != nullptr))
+    const bool sparse_ready = can_sparse();
+    if (icons::button("##sparse", icon_sparse_,
+            sparse_ready ? "Sparse reconstruction (SfM)"
+                         : "Sparse reconstruction: run image matching first",
+            sparse_ready))
         pending_action_ = [this] { sparse_reconstruction(); };
 
     ImGui::SameLine();
-    if (icons::button("##dense", icon_dense_, "Dense", project_ != nullptr))
+    const bool dense_ready = can_dense();
+    if (icons::button("##dense", icon_dense_,
+            dense_ready ? "Dense reconstruction (PMVS)"
+                        : "Dense reconstruction: run sparse reconstruction first",
+            dense_ready))
         pending_action_ = [this] { dense_reconstruction(); };
 
     toolbar_separator();
@@ -115,6 +144,8 @@ void MvsViewer::draw_toolbar() {
 }
 
 
+// Draws the panel at the left. It fills the height between the toolbar and the status bar,
+// and holds the image list, the rendering settings and the log, from top to bottom.
 void MvsViewer::draw_side_panel() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
@@ -134,6 +165,13 @@ void MvsViewer::draw_side_panel() {
 }
 
 
+// Draws the image list and the four buttons under it.
+//
+// The list is a fixed-height child window with one selectable row per image. A row shows the
+// file name, with the text "(ignored)" when the project does not use the image. A click on a
+// row selects the image; it does not move the viewer camera. The buttons Add, Use, Ignore and
+// Remove are disabled when they cannot work: Add needs a project, the other three need a
+// selected row.
 void MvsViewer::draw_image_panel() {
     const int num_images = project_ ? static_cast<int>(project_->images.size()) : 0;
     ImGui::Text("Images (Total: %d)", num_images);
@@ -155,18 +193,20 @@ void MvsViewer::draw_image_panel() {
         remove_selected_image();
     ImGui::EndDisabled();
 
+    // A fixed height keeps the rendering settings and the log visible when the project has
+    // many images; the list scrolls inside its child window.
     const float list_height = 150.0f;
     ImGui::BeginChild("##images", ImVec2(0.0f, list_height), true);
     if (project_) {
         for (int i = 0; i < num_images; ++i) {
             const ProjectImage& image = project_->images[i];
             const std::string label = easy3d::file_system::simple_name(image.file) + (image.ignored ? "  (ignored)" : "");
+            // The ID keeps the rows apart, because ImGui uses the label as the ID and two
+            // images can have the same file name.
             ImGui::PushID(i);
-            if (ImGui::Selectable(label.c_str(), selected_image_ == i)) {
+            // The second argument draws the row highlighted when it is the selected row.
+            if (ImGui::Selectable(label.c_str(), selected_image_ == i))
                 selected_image_ = i;
-                // Show the scene from the view of this image, when its camera is known.
-                look_through_image(i);
-            }
             ImGui::PopID();
         }
     }
@@ -174,8 +214,11 @@ void MvsViewer::draw_image_panel() {
 }
 
 
+// Draws the settings of the point cloud. Each widget rebuilds the model of the scene when
+// its value changes, so the window shows the new size or color at once.
 void MvsViewer::draw_render_panel() {
     ImGui::Text("Points");
+    // A fixed width keeps the sliders aligned with the other widgets of the panel.
     ImGui::SetNextItemWidth(120.0f);
     if (ImGui::SliderFloat("Size", &point_size_, 0.5f, 20.0f, "%.1f"))
         update_point_model();
@@ -193,6 +236,8 @@ void MvsViewer::draw_render_panel() {
 }
 
 
+// Draws the log text in a child window that takes the space left in the panel.
+// The text wraps at the width of the panel, and the view stays at the last line.
 void MvsViewer::draw_log_panel() {
     ImGui::Text("Log");
 
@@ -207,6 +252,9 @@ void MvsViewer::draw_log_panel() {
 }
 
 
+// Draws the bar at the bottom: a message on the left and a progress bar on the right.
+// While an action runs the message is replaced by a fixed text; the progress comes from the
+// ProgressLogger of the SfM and MVS code through progress_.
 void MvsViewer::draw_status_bar() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
@@ -219,6 +267,7 @@ void MvsViewer::draw_status_bar() {
     if (status_time_ > 0.0 && glfwGetTime() > status_time_)
         status_message_.clear();
 
+    // The bar keeps a fixed width at the right edge, so the text can never push it away.
     const float bar_width = 220.0f;
     const float bar_x = display.x - 8.0f - bar_width;
 
@@ -231,6 +280,8 @@ void MvsViewer::draw_status_bar() {
         ImGui::TextUnformatted(status_message_.c_str());
     ImGui::PopClipRect();
 
+    // The text of the bar is empty until the first step reports a value, so a value of 0
+    // shows an empty bar and not "0%".
     char percent[16] = "";
     if (progress_ > 0.0f)
         std::snprintf(percent, sizeof(percent), "%.0f%%", progress_ * 100.0f);
@@ -242,6 +293,8 @@ void MvsViewer::draw_status_bar() {
 }
 
 
+// Draws the About window in the middle of the screen. The close button of the title bar and
+// the Close button both set show_about_ to false.
 void MvsViewer::draw_about_window() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -249,6 +302,7 @@ void MvsViewer::draw_about_window() {
     ImGui::Begin("About MVStudio", &show_about_,
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
 
+    // TextWrapped breaks the lines at the width of the window.
     ImGui::TextWrapped(
         "MVStudio is a lightweight, easy-to-use, and integrated SfM (Structure from Motion) "
         "and MVS (Multi-View Stereo) solution. It is intended for learning and researching 3D "

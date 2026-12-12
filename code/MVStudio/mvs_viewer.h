@@ -1,3 +1,15 @@
+// The main window of MVStudio.
+//
+// MvsLog collects everything that is printed to std::cout and std::cerr, so the
+// messages of the reconstruction reach the log panel. MvsViewer adds the Easy3D
+// viewer, the ImGui interface and the actions of the toolbar.
+//
+// The window has three fixed areas, in logical pixels:
+//  - the toolbar at the top (kToolbarHeight);
+//  - the side panel at the left (kPanelWidth);
+//  - the status bar at the bottom (kStatusBarHeight).
+// The 3D scene keeps the whole window; the panel is drawn over its left side.
+
 #ifndef MVS_VIEWER_H
 #define MVS_VIEWER_H
 
@@ -11,7 +23,7 @@
 #include <easy3d/util/logging.h>
 #include <easy3d/viewer/viewer.h>
 
-#include "../../3rd_party/sfm/progress.h"
+#include "sfm/progress.h"
 
 #include "icons.h"
 
@@ -23,9 +35,16 @@ namespace easy3d {
 
 // The log of the application: the text of the panel, the flag that scrolls it and the file.
 // It is a base class of the viewer, so the messages of the viewer constructor reach the log too.
+//
+// The constructor opens the file, takes the place of the buffers of std::cout and
+// std::cerr, and sends each line to the file and to text_. The destructor puts the
+// old buffers back, so the capture stops.
 class MvsLog {
 public:
+    /** @brief Opens the log file and starts the capture of std::cout and std::cerr. */
     explicit MvsLog(const std::string& file_name);
+
+    /** @brief Stops the capture and puts back the buffers of std::cout and std::cerr. */
     ~MvsLog();
 
     MvsLog(const MvsLog&) = delete;
@@ -43,12 +62,12 @@ public:
     }
 
 private:
-    std::ofstream file_;
-    std::string text_;
-    bool scroll_to_bottom_ = false;
-    easy3d::LogCapture capture_;
-    std::streambuf* old_cout_;
-    std::streambuf* old_cerr_;
+    std::ofstream file_;                 // the log file, written line by line
+    std::string text_;                   // all lines, as the log panel shows them
+    bool scroll_to_bottom_ = false;      // set when the panel must scroll to the last line
+    easy3d::LogCapture capture_;         // replaces the stream buffers while the object lives
+    std::streambuf* old_cout_;           // the buffer of std::cout before the capture
+    std::streambuf* old_cerr_;           // the buffer of std::cerr before the capture
 };
 
 
@@ -68,10 +87,24 @@ public:
 
     // ---- easy3d::Viewer ----
 
+    /** @brief Called by Easy3D after the OpenGL context is ready: starts ImGui and loads the icons. */
     void init() override;
+
+    /** @brief Called by Easy3D before the context is destroyed: frees the icons and ImGui. */
     void cleanup() override;
+
+    /** @brief Called for each frame. It runs the pending action and draws the interface. */
     void draw() override;
+
+    /** @brief Called after the scene is drawn. It runs a pending action and shows its progress. */
     void post_draw() override;
+
+    /**
+     * @brief Handles the files that the user drops on the window.
+     * @details A .mvsproj file is opened as a project, a .ply file as a point cloud.
+     * @param filenames The dropped paths.
+     * @return true when the event is used.
+     */
     bool drop_event(const std::vector<std::string>& filenames) override;
 
     // ---- the project ----
@@ -89,6 +122,9 @@ public:
     void run_project(const std::string& file);
 
 protected:
+    // The events of the viewer. Each one first gives the event to ImGui (the panel needs the
+    // mouse), then passes the unused part to the camera of Easy3D.
+
     bool mouse_press_event(int x, int y, int button, int modifiers) override;
     bool mouse_release_event(int x, int y, int button, int modifiers) override;
     bool mouse_drag_event(int x, int y, int dx, int dy, int button, int modifiers) override;
@@ -98,25 +134,47 @@ protected:
 
     // ---- the project actions ----
 
+    /** @brief Asks for a file name and creates an empty project there. */
     void new_project();
+
+    /** @brief Asks for a project file and opens it. */
     void open_project_dialog();
+
+    /** @brief Writes the project into its file, or asks for a name when it has none. */
     void save_project();
+
+    /** @brief Asks for a file name and writes the project there. */
     void save_project_as();
 
+    /** @brief Asks for a folder and adds the images of the folder to the project. */
     void add_images();
+
+    /** @brief Sets the ignored flag of the selected image. An ignored image is not used. */
     void set_selected_image_ignored(bool ignored);
+
+    /** @brief Removes the selected image from the project. The file on disk is kept. */
     void remove_selected_image();
 
     // ---- the point cloud actions ----
 
+    /** @brief Asks for a point cloud file and opens it. */
     void open_point_cloud_dialog();
+
+    /** @brief Loads a point cloud (ply or another Easy3D format) into the viewer. */
     bool open_point_cloud(const std::string& file);
+
+    /** @brief Writes the point cloud of the scene into a file that the user names. */
     void save_point_cloud();
 
     // ---- the reconstruction actions ----
 
+    /** @brief Extracts the SIFT features and matches them, then writes the keys and the matches. */
     void image_matching();
+
+    /** @brief Runs the incremental SfM and shows the sparse points and the image cameras. */
     void sparse_reconstruction();
+
+    /** @brief Runs PMVS on the sparse result and shows the dense point cloud. */
     void dense_reconstruction();
 
     /**
@@ -139,9 +197,6 @@ protected:
     /** @brief Draws the wireframe of every image camera. */
     void update_cameras();
 
-    /** @brief Moves the viewer camera to the pose of one image. */
-    void look_through_image(int index);
-
     /** @brief Moves the camera so that the point cloud fills the window. */
     void fit_screen();
 
@@ -153,16 +208,34 @@ protected:
 
     // ---- the user interface ----
 
+    /** @brief Draws the three areas. All input is disabled while an action runs. */
     void draw_ui();
+
+    /** @brief Draws the bar at the top: the project buttons and the three steps. */
     void draw_toolbar();
+
+    /** @brief Draws the panel at the left: images, rendering settings and log. */
     void draw_side_panel();
+
+    /** @brief Draws the image list and its buttons. A click on a row selects the image. */
     void draw_image_panel();
+
+    /** @brief Draws the settings of the point cloud: size, color and per-point color. */
     void draw_render_panel();
+
+    /** @brief Draws the log text and keeps it scrolled to the last line. */
     void draw_log_panel();
+
+    /** @brief Draws the bar at the bottom: the message and the progress. */
     void draw_status_bar();
+
+    /** @brief Draws the About window. It is shown while show_about_ is true. */
     void draw_about_window();
 
+    /** @brief Loads the icons of the toolbar from the resources folder. */
     void load_icons();
+
+    /** @brief Frees the textures of the icons. */
     void release_icons();
 
     // ---- helpers ----
@@ -179,19 +252,38 @@ protected:
     /** @brief Returns the number of points of the point cloud. */
     int num_points() const;
 
+    /**
+     * @brief True when image matching can run.
+     * @details It needs a project with at least three images that are not ignored.
+     */
+    bool can_match() const;
+
+    /**
+     * @brief True when the sparse reconstruction can run.
+     * @details It needs the results of the image matching: the image list file, the match table
+     *      and one .key file for every image that is not ignored.
+     */
+    bool can_sparse();
+
+    /**
+     * @brief True when the dense reconstruction can run.
+     * @details It needs the bundle file, which the sparse reconstruction writes.
+     */
+    bool can_dense();
+
     /** @brief Runs the three steps of a project, see run_project(). */
     void run_project_steps();
 
 private:
     // the project and the point cloud
-    Project* project_;
-    std::string batch_project_;
-    std::string project_file_;
-    std::string working_directory_;
-    int selected_image_;
+    Project* project_;              // the open project, or nullptr when no project is open
+    std::string batch_project_;     // the project of run_project(), run without the user interface
+    std::string project_file_;      // the path of the open project file
+    std::string working_directory_; // the folder of the project, used to build the other paths
+    int selected_image_;            // the row of the image list, or -1 when no row is selected
 
-    std::shared_ptr<easy3d::PointCloud> point_cloud_;
-    easy3d::PointCloud* point_cloud_model_;
+    std::shared_ptr<easy3d::PointCloud> point_cloud_;  // the data: points, colors and normals
+    easy3d::PointCloud* point_cloud_model_;            // the same data as the model of the scene
 
     // The camera of one image, from the bundle file of the sparse reconstruction.
     struct ImageCamera {
@@ -204,25 +296,25 @@ private:
     };
     std::vector<ImageCamera> image_cameras_;
 
-    // the rendering settings
-    bool per_point_color_;
-    float point_size_;
-    easy3d::vec3 point_color_;
+    // the rendering settings, copied from the panel into the model
+    bool per_point_color_;          // true: each point uses its own color
+    float point_size_;              // the size of a point, in logical pixels
+    easy3d::vec3 point_color_;      // the color of all points, when per_point_color_ is false
 
     // the state of the interface
-    std::string status_message_;
-    double status_time_;
-    float progress_;
-    bool busy_;
-    bool show_about_;
-    bool imgui_initialized_;
+    std::string status_message_;    // the text of the status bar
+    double status_time_;            // the time (seconds of glfwGetTime) when status_message_ hides
+    float progress_;                // the value of the progress bar, from 0 to 1
+    bool busy_;                     // true while an action runs; the interface takes no input
+    bool show_about_;               // true while the About window is open
+    bool imgui_initialized_;        // true after init() has started ImGui
 
     // A long action runs after the frame is drawn, so that it can draw new frames while it
     // works and the user sees the progress.
-    std::function<void()> pending_action_;
-    double last_pump_;
+    std::function<void()> pending_action_;  // the action that runs after this frame
+    double last_pump_;                      // the time of the last frame drawn by pump_frame()
 
-    // the icons of the toolbar
+    // the icons of the toolbar, loaded as textures in init()
     Icon icon_new_;
     Icon icon_open_;
     Icon icon_save_;
@@ -234,10 +326,11 @@ private:
     Icon icon_about_;
 
     // The areas of the user interface, in logical pixels. The scene keeps the whole window;
-    // the panel is drawn over its left side.
-    static constexpr float kToolbarHeight = 60.0f;
-    static constexpr float kPanelWidth = 300.0f;
-    static constexpr float kStatusBarHeight = 26.0f;
+    // the panel is drawn over its left side. The .cpp file uses these three sizes to place
+    // the toolbar, the panel, the status bar and the log.
+    static constexpr float kToolbarHeight = 60.0f;    // the height of the bar at the top
+    static constexpr float kPanelWidth = 300.0f;      // the width of the panel at the left
+    static constexpr float kStatusBarHeight = 26.0f;  // the height of the bar at the bottom
 };
 
 #endif // MVS_VIEWER_H

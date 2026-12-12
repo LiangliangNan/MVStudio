@@ -1,14 +1,13 @@
-
 #include "dense_reconstruction.h"
 #include <cstdlib>
 #include "project.h"
 
 #include <easy3d/util/file_system.h>
 namespace file_system = easy3d::file_system;
-#include "../../3rd_party/sfm/progress.h"
+#include "sfm/progress.h"
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
-#include "../../3rd_party/sfm/sfm_util.h"
+#include "sfm/sfm_util.h"
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/fileio/point_cloud_io.h>
@@ -28,7 +27,12 @@ namespace {
 
 // Copies the reconstructed patches into a point cloud. The color of a patch is
 // the average color of the images that see it.
+//
+// One patch gives one point: its 3D position, its normal, and the mean color of its
+// pixels in the images that see it. The colors of PMVS are in 0..255; the viewer wants
+// 0..1, so each channel is divided and clamped.
 void patches_to_point_cloud(PMVS3::CfindMatch& findMatch, easy3d::PointCloud* pset) {
+	// Collect the visible patches of the finest level into m_pos.m_ppatches.
 	findMatch.m_pos.collectPatches(1);
 
 	const std::vector<Patch::Ppatch>& patches = findMatch.m_pos.m_ppatches;
@@ -36,12 +40,14 @@ void patches_to_point_cloud(PMVS3::CfindMatch& findMatch, easy3d::PointCloud* ps
 	pset->resize((unsigned int)patches.size());
 
 	std::vector<easy3d::vec3>& pts = pset->points();
+	// The viewer reads the normal and the color from these two properties.
 	auto nms = pset->vertex_property<easy3d::vec3>("v:normal");
 	auto cls = pset->vertex_property<easy3d::vec3>("v:color");
 
 	for (std::size_t i = 0; i < patches.size(); ++i) {
 		const Patch::Cpatch& patch = *patches[i];
 
+		// Average the color of this patch over the images that see it.
 		Vec3f colorf(0.0f, 0.0f, 0.0f);
 		int denom = 0;
 		for (std::size_t j = 0; j < patch.m_images.size(); ++j) {
@@ -73,6 +79,20 @@ DenseReconstruction::~DenseReconstruction() {
 }
 
 
+// Read the bundle file of the sparse step, and write every input that PMVS needs.
+//
+// The files it writes, all in <project>/pmvs:
+//   txt/NNNN.txt     one per camera: the 3x4 projection matrix, "CONTOUR" twice, then
+//                    the image size; the camera order is the order of that file
+//   list.rd.txt      the images of the cameras that the bundle has, in the same order
+//   bundle.rd.out    the same bundle in the input format again
+//   vis.dat          the visibility of the points: which cameras see each point
+//   pmvs_options.txt the settings of PMVS (level, cell size, threshold, ...)
+//   visualize/NNNN.jpg  the undistorted images, numbered like the camera file
+//
+// The bundle can hold fewer cameras than the list has images: a camera with f = 0 is
+// an image that the SfM could not register. Those images are skipped everywhere, and
+// the counter of the file names only grows for the cameras that stay.
 bool DenseReconstruction::convert_bundler_to_pmvs() {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
@@ -85,12 +105,14 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	}
 
 	// read the list file
+	// The list gives the image path of every camera index, in the order of the bundle.
 	const std::string& list_file = project_->sfm_list_file;
 	std::vector<std::string> images;
 	sfm::read_list_file(list_file, images);
 	assert(images.size() > 0);
 
 	// read the bundle file
+	// Each camera has R, t, the focal length in pixels and the two distortion terms.
 	std::vector<camera_params_t> cameras;
 	std::vector<point_t> points;
 	const std::string& bundle_file = project_->sfm_out_file;
@@ -105,6 +127,7 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	//////////////////////////////////////////////////////////////////////////
 
 	// write new files
+	// list.rd.txt: the image paths of the registered cameras only.
 	std::string rd_list_file = pmvs_path + "/list.rd.txt";
 	std::ofstream output(rd_list_file.c_str());
 	if (output.fail()) {
@@ -118,11 +141,13 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	}
 
 
+	// bundle.rd.out: the bundle in the text format that the other tools read.
 	std::string rd_bundle_file = pmvs_path + "/bundle.rd.out";
 	sfm::write_bundle_file(rd_bundle_file, cameras, points);
 
 	//////////////////////////////////////////////////////////////////////////
 	// write vis.dat file
+	// PMVS uses the visibility to seed its patches with good points.
 	const std::string& vis_file = project_->pmvs_vis_data_file;
 	write_vis_file(vis_file, cameras, points);
 
@@ -132,6 +157,8 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 
 	LOG(INFO) << "undistorting images..." << std::endl;
 
+	// PMVS expects pinhole images: each image is resampled with the inverse distortion
+	// of its camera, and the focal length alone describes the result.
 	const std::string& visualize_path = project_->pmvs_visualize_dir;
 	int count = 0;
 
@@ -140,6 +167,8 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 		if (cameras[i].f == 0.0)
 			continue;
 
+		// The name is the running number of the camera, not the index of the image:
+		// txt/0000.txt and visualize/0000.jpg belong to the same camera.
 		std::ostringstream string_stream;
 		string_stream << visualize_path << "/" << std::setfill('0') << std::setw(4) << count << ".jpg";
 		std::string out = string_stream.str();
@@ -155,6 +184,8 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 }
 
 
+// Convert the bundle file, then run PMVS on the converted files.
+// The patches go into pset when it is not null, and into <pmvs>/models/dense.ply.
 bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
@@ -188,9 +219,11 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 		if (pset)
 			patches_to_point_cloud(findMatch, pset);
 
+		// Write dense.patch (the patches), dense.pset (the point set) and dense.ply.
 		findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
         LOG(INFO) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
 		
+		// Save the same cloud as a PLY file, with normals and colors, for other programs.
 		std::string ply_file = project_->pmvs_models_dir + "/dense.ply";
 		if (pset)
 			easy3d::PointCloudIO::save(ply_file, pset);

@@ -1,3 +1,19 @@
+/*
+ * The camera model: intrinsics, projection, radial distortion and the geometry helpers.
+ * It is a port of the camera code of Bundler.
+ *
+ * Frames and signs that the code below relies on:
+ *  - A world point p lands in the camera frame as q = R * p + t.
+ *  - The camera looks along -Z. A point is in front of the camera when q.z < 0.
+ *  - The pixel coordinates are u = f * q.x / (-q.z) and v = f * q.y / (-q.z), measured from the
+ *    image centre. The bundle frame has x to the right and y up.
+ *  - The camera centre is C = -R^T * t.
+ *  - The radial distortion multiplies the normalized point by 1 + k0*r^2 + k1*r^4, where r is
+ *    the distance of the normalized point to the centre.
+ *
+ * Units: focal length in pixels, angles in radians, 3D points in the unit of the reconstruction.
+ */
+
 #include "camera.h"
 #include <algorithm>
 
@@ -16,6 +32,9 @@
 
 namespace sfm {
 
+	/* Writes the 3x3 intrinsic matrix, row-major.
+	 * The principal point is the image centre, so only the focal length is on the diagonal.
+	 * When the user gave the intrinsics, the stored matrix is copied instead. */
 	void get_intrinsics(const camera_params_t &camera, double *K) {
 		if (!camera.known_intrinsics) {
 			K[0] = camera.f;  K[1] = 0.0;       K[2] = 0.0;
@@ -27,6 +46,9 @@ namespace sfm {
 		}
 	}
 
+	/* Returns the distance between two camera centres, in world units.
+	 * Note: the function reads the centre from t, which is the layout of the bundle file
+	 * (the file stores the centre in the translation slot). It does not use -R^T * t. */
 	double camera_distance(camera_params_t* cam1, camera_params_t* cam2) {
 		double center1[3];
 		double Rinv1[9];
@@ -49,7 +71,15 @@ namespace sfm {
 
 
 
-	/* Compute the angle between two rays */
+	/* Compute the angle between two rays, in radians.
+	 *
+	 * p and q are pixel coordinates in the first and the second image. The function
+	 *  1. turns each pixel into a normalized camera ray with the inverse intrinsics;
+	 *  2. rotates the ray into the world frame with R^T and adds the camera centre;
+	 *  3. subtracts the centre again, so that both rays start at their own camera;
+	 *  4. returns the angle between the two directions.
+	 * The bundle adjuster removes points whose angle is below the ray angle threshold,
+	 * because their depth is not reliable. */
 	double compute_ray_angle(easy3d::dvec2 p, easy3d::dvec2 q,
 		const camera_params_t &cam1,
 		const camera_params_t &cam2)
@@ -105,7 +135,10 @@ namespace sfm {
 	}
 
 
-	/* Check cheirality for a camera and a point */
+	/* Check cheirality for a camera and a point: true when the point is in front of the camera.
+	 * The function subtracts t, so it expects t to hold the camera centre (bundle file layout),
+	 * not the translation of q = R * p + t. The test is q.z < 0 because the camera looks
+	 * along -Z. */
 	bool check_cheirality(easy3d::dvec3 p, const camera_params_t &camera)
 	{
 		double pt[3] = { p.x, p.y, p.z };
@@ -124,6 +157,17 @@ namespace sfm {
 	}
 
 
+	/* Fits the polynomial that inverts a radial distortion model.
+	 *
+	 * The forward model is a(r) = k_in[0] + k_in[1]*r + ... , the radius of the distorted
+	 * point for an undistorted radius r. Its inverse b(t) cannot be written in closed form,
+	 * so the function fits b(t) = k_out[0] + k_out[1]*t + ... to the samples r in [r0, r1].
+	 *
+	 * For each sample it builds one equation: the series of the fitted polynomial, evaluated
+	 * at the forward radius a(r), must give back r. It then solves the over-determined system
+	 * (20 samples, n_out unknowns) by least squares with dgelsy, and writes k_out.
+	 *
+	 * r0 and r1 are radii in normalized image units; r1 is the corner radius of the image. */
 	void invert_distortion(int n_in, int n_out, double r0, double r1,
 		double *k_in, double *k_out)
 	{
@@ -161,6 +205,10 @@ namespace sfm {
 	}
 
 
+	/* Undoes the radial distortion of one normalized image point.
+	 * p is (x/f, y/f) of a distorted pixel. The function evaluates the fitted inverse
+	 * polynomial at r = |p|, divides by r to get a scale factor, and scales p by it.
+	 * The caller gets the point that a pinhole camera would project to the same pixel. */
 	easy3d::dvec2	 undistort_normalized_point(easy3d::dvec2 p, camera_params_t c) {
 		double r = p.length();
 		if (r == 0.0)
@@ -181,7 +229,8 @@ namespace sfm {
 
 
 
-	/* Finalize the camera */
+	/* Builds the projection matrix P = K * [R|t].
+	 * Call it after any change of R, t or focal. Project() uses Pmatrix and nothing else. */
 	void Camera::Finalize() {
 		/* Compute projection matrix */
 		double K[9];
@@ -195,7 +244,8 @@ namespace sfm {
 		matrix_product(3, 3, 3, 4, K, Ptmp, Pmatrix);
 	}
 
-	/* Get rigid transform for this camera */
+	/* Writes the 3x4 rigid matrix [R|t] in row-major order: R in the first three columns and
+	 * t in the fourth. The matrix turns a world point into a camera point. */
 	void Camera::GetRigid(double *T) const
 	{
 		T[0] = R[0];  T[1] = R[1];  T[2] = R[2];  T[3] = t[0];
@@ -203,36 +253,43 @@ namespace sfm {
 		T[8] = R[6];  T[9] = R[7];  T[10] = R[8]; T[11] = t[2];
 	}
 
-	/* Get a 4x4 rigid transform */
+	/* Writes the 4x4 rigid matrix: [R|t] on top and (0, 0, 0, 1) on the last row. */
 	void Camera::GetRigid4x4(double *T) const {
 		GetRigid(T);
 		T[12] = T[13] = T[14] = 0.0;
 		T[15] = 1.0;
 	}
 
-	/* Set the position of the camera */
+	/* Puts the camera centre at pos (world frame) and keeps the rotation.
+	 * It writes t = -R * pos so that the point pos maps to zero in the camera frame. */
 	void Camera::SetPosition(const double *pos) {
 		matrix_product(3, 3, 3, 1, R, (double *)pos, t);
 		matrix_scale(3, 1, t, -1.0, t);
 	}
 
-	/* Return the pose of the camera as a rotation matrix */
+	/* Writes the pose as a rotation matrix, camera to world.
+	 * The member R turns world points into camera points, so the pose is its transpose. */
 	void Camera::GetPose(double *R) const {
 		matrix_transpose(3, 3, (double *)R, R);
 	}
 
+	/* Writes the pose as a quaternion (x, y, z, w), camera to world. */
 	void Camera::GetPoseQuaternion(double *q) const {
 		double R[9];
 		matrix_transpose(3, 3, (double *)R, R);
 		matrix_to_quaternion(R, q);
 	}
 
-	/* Set the pose of the camera */
+	/* Sets the pose from a rotation matrix, camera to world. The member R gets its
+	 * transpose, because the projection needs world to camera. */
 	void Camera::SetPose(const double *R) {
 		matrix_transpose(3, 3, (double *)R, (double *)R);
 	}
 
-	/* Get upright rotation matrix */
+	/* Rolls the camera about its view axis by rotate quarter turns (90 degrees each).
+	 * R90 is a rotation of 90 degrees about the z axis; matrix_power repeats it rotate times
+	 * (rotate may be negative, which turns the other way). The result is multiplied on the
+	 * left of the given rotation. */
 	void Camera::GetUprightRotation(int rotate, double *R) {
 		double R90[9] =
 		{ 0.0, -1.0, 0.0,
@@ -245,18 +302,24 @@ namespace sfm {
 		matrix_product(3, 3, 3, 3, Rup, R, R);
 	}
 
-	/* Return the 3x3 intrinsic matrix */
+	/* Writes the 3x3 intrinsic matrix, row-major.
+	 * The principal point is the image centre, so K holds the focal length and nothing else. */
 	void Camera::GetIntrinsics(double *K) const {
 		K[0] = focal; K[1] = 0.0;     K[2] = 0.0;
 		K[3] = 0.0;     K[4] = focal; K[5] = 0.0;
 		K[6] = 0.0;     K[7] = 0.0;     K[8] = 1.0;
 	}
 
-	/* Get the field of view */
+		/* Horizontal field of view, in radians: 2 * atan(width / (2f)).
+	 * The height follows from the aspect ratio. */
 	double Camera::GetFOV() const {
 		return 2.0 * atan(width / (2.0 * focal));
 	}
 
+/* The larger of the two fields of view after rotate quarter turns.
+ * An even rotate keeps the image upright; an odd rotate swaps width and height.
+ * The second branch turns the vertical field of view into a horizontal one with the aspect
+ * ratio, and prints both values (a debug print that came from Bundler). */
 	double Camera::GetFOVMax(int rotate) const {
 		if (((rotate % 2) == 0 && width >= height) ||
 			((rotate % 2) == 1 && width < height)) {
@@ -270,12 +333,21 @@ namespace sfm {
 		}
 	}
 
-	/* Set the field of view */
+	/* Sets the focal length so that the horizontal field of view is fov degrees.
+	 * It inverts GetFOV(): f = width / (2 * tan(fov / 2)). */
 	void Camera::SetFOV(double fov) {
 		focal = 0.5 * width / tan(0.5 * DEG2RAD(fov));
 	}
 
-	/* Project the point into the camera */
+	/* Projects a world point into the image, pixel coordinates from the image centre.
+	 *
+	 * It multiplies P = K * [R|t] by the point and divides by -z, so u = f * X / (-Z) and
+	 * v = f * Y / (-Z). Then it applies the radial distortion: rsq is the squared distance of
+	 * the normalized point to the centre, and the factor is 1 + k0*rsq + k1*rsq^2.
+	 *
+	 * Returns true when the point is in front of the camera (q.z < 0). When the distortion
+	 * would extrapolate badly (rsq > 8 or a negative factor), the point is returned without
+	 * the distortion; the return value still tells whether the point is in front. */
 	bool Camera::Project(const double *p, double *proj) const
 	{
 		double p4[4] = { p[0], p[1], p[2], 1.0 };
@@ -304,7 +376,16 @@ namespace sfm {
 		return (proj3[2] < 0.0);
 	}
 
-	/* Compute the essential matrix between this camera and another one */
+	/* Computes the essential matrix E and the fundamental matrix F between this camera and cam.
+	 *
+	 * Step by step:
+	 *  1. it moves this camera to the canonical pose (R = I, t = 0) by multiplying with Pinv;
+	 *  2. it writes the relative motion of the other camera as (R2new, t2new);
+	 *  3. E = [t2new]_x * R2new, with the bracket notation of the cross product matrix;
+	 *  4. it flips the signs of some entries, because the camera looks along -Z and the usual
+	 *     formula assumes +Z;
+	 *  5. F = K2^-T * E * K1^-1.
+	 * E and F are written in row-major order. */
 	void Camera::ComputeEssentialMatrix(const Camera &cam,
 		double *E, double *F)
 	{
@@ -356,7 +437,8 @@ namespace sfm {
 		matrix_product(3, 3, 3, 3, tmp, K1inv, F);
 	}
 
-	/* Flip the camera over the z-axis */
+	/* Flips the camera over the z-axis: the x and y parts of the last row of R and t change
+	 * sign, and P is rebuilt. Older bundle files use the other sign of z. */
 	void Camera::Reflect()
 	{
 		R[2] = -R[2];
@@ -369,7 +451,7 @@ namespace sfm {
 		Finalize();
 	}
 
-	/* Compute the distance to another camera */
+	/* Returns the distance between this camera centre and the other one, in world units. */
 	double Camera::CameraDistance(const Camera &cam) const
 	{
 		double pos1[3], pos2[3];
@@ -384,7 +466,8 @@ namespace sfm {
 	}
 
 
-	/* Returns true if the given 2D point is above the horizon */
+	/* Returns true when the 2D point (x, y) is above the horizon line of the camera.
+	 * It evaluates the line at the point: a positive value means above the horizon. */
 	bool Camera::PointAboveHorizon(double *p)
 	{
 		double p3[3] = { p[0], p[1], 1.0 };
@@ -394,7 +477,8 @@ namespace sfm {
 		return (dot > 0.0);
 	}
 
-	/* Returns true if the given point is in front of the camera */
+	/* Returns true when the world point is in front of the camera.
+	 * It computes q = R * p + t and tests q.z < 0, because the camera looks along -Z. */
 	bool Camera::PointInFront(double *p)
 	{
 		/* Convert point to camera coordinates */
@@ -406,7 +490,13 @@ namespace sfm {
 		return (p_rot[2] < 0.0);
 	}
 
-	/* Interpolate between two camera views */
+	/* Interpolates between two camera views: t = 0 gives cam1, t = 1 gives cam2.
+	 *
+	 * The centre moves on the straight line between the two centres. The rotation is mixed as
+	 * a quaternion: if the two quaternions point to opposite sides of the sphere, the second
+	 * one is negated first, so that the mix takes the short way. The result is normalized and
+	 * turned back into a matrix. The focal length of the new camera is set to 1, because the
+	 * caller only needs the motion. */
 	Camera InterpolateCameras(const Camera &cam1,
 		const Camera &cam2, double t)
 	{
@@ -460,7 +550,10 @@ namespace sfm {
 		return cam_new;
 	}
 
-	/* Convert a pixel position to a ray direction */
+	/* Converts a pixel position to a unit ray direction in the camera frame.
+	 * x and y are measured from the image centre, in pixels. The ray is (x, y, -f), so it
+	 * points along -Z, and it is normalized. The block below is disabled code that would have
+	 * rotated the ray into the world frame. */
 	void Camera::PixelToCameraRay(double x, double y, double *ray)
 	{
 		double ray_cam[3] = { x, y, -focal };
@@ -473,7 +566,8 @@ namespace sfm {
 		matrix_scale(3, 1, ray_cam, 1.0 / norm, ray);
 	}
 
-	/* Convert a pixel position to an (absolute) ray direction */
+	/* Converts a pixel position to a unit ray direction in the world frame.
+	 * The ray (x, y, -f) is rotated with R^T (the pose) and normalized. */
 	void Camera::PixelToCameraRayAbsolute(double x, double y, double *ray)
 	{
 		double ray_cam[3] = { x, y, -focal };
@@ -484,6 +578,11 @@ namespace sfm {
 		matrix_scale(3, 1, ray, 1.0 / norm, ray);
 	}
 
+	/* Builds a camera rotation from a direction in spherical coordinates.
+	 * theta is the angle around the vertical axis, phi the angle from the up axis, both in
+	 * radians. The view direction is (theta, phi) and the up vector is the direction
+	 * 90 degrees above it. The rows of R are the camera axes (x, y, z) in the world frame, so
+	 * the camera looks along the negated row z, that is, along the given direction. */
 	static void SphToRot(double theta, double phi, double *R)
 	{
 		double v[3];
@@ -509,7 +608,9 @@ namespace sfm {
 		memcpy(R + 6, v, 3 * sizeof(double));
 	}
 
-	/* Point the camera in a different direction */
+	/* Turns the camera so that its view direction becomes ray, relative to the current pose.
+	 * It reads the direction in spherical coordinates, builds the matching rotation with
+	 * SphToRot(), multiplies it on the left of R, keeps the centre fixed and rebuilds P. */
 	void Camera::PointAt(double *ray)
 	{
 		double r = matrix_norm(3, 1, ray);
@@ -533,7 +634,9 @@ namespace sfm {
 		Finalize();
 	}
 
-	/* Point the camera in a different direction */
+	/* Turns the camera so that its view direction becomes ray, in the world frame.
+	 * It builds the rotation of the direction and keeps the centre fixed. Note that the copy
+	 * of R onto itself does nothing; only the centre and P are updated. */
 	void Camera::PointAtAbsolute(double *ray)
 	{
 		double r = matrix_norm(3, 1, ray);
@@ -555,7 +658,10 @@ namespace sfm {
 	}
 
 
-	/* Return the view direction */
+	/* Writes the unit view direction in the world frame.
+	 * The camera looks along -Z of its own frame. The third row of R is that axis in the world
+	 * frame, so the direction is the negated row. The disabled code shows the same result
+	 * computed from the pose matrix. */
 	void Camera::GetViewDirection(double *view) const
 	{
 		// double R[9];
@@ -568,7 +674,10 @@ namespace sfm {
 		view[2] = -R[8];
 	}
 
-	/* Return the halfspace in front of the camera */
+	/* Writes the plane of the half space in front of the camera, as (a, b, c, d).
+	 * The plane normal is the view direction. The camera centre is moved a very small step
+	 * along the normal, so that the plane does not pass exactly through the centre, and
+	 * d = -normal . position. A point is in front when a*x + b*y + c*z + d > 0. */
 	void Camera::GetFrontHalfspace(double *plane) const
 	{
 		double v[3];
@@ -591,6 +700,9 @@ namespace sfm {
 		plane[3] = -dot;
 	}
 
+	/* Returns true when the projection of the world point falls inside the image.
+	 * The projected pixel is measured from the image centre, so the test uses half the width
+	 * and half the height. A point behind the camera is never inside the image. */
 	bool Camera::PointInsideImage(const double *p) const
 	{
 		double proj[2];
@@ -599,7 +711,18 @@ namespace sfm {
 		return (proj[0] > -0.5*width && proj[0] < 0.5*width && proj[1]<0.5*height && proj[1]>-0.5*height);
 	}
 
-	/* Get a camera whose up vector points in the right direction */
+	/* Returns a copy of the camera whose up vector is as close as possible to up.
+	 *
+	 * Step by step:
+	 *  1. it rotates up into the camera frame and drops the z part, so the vector lies in the
+	 *     image plane;
+	 *  2. it measures the angle between that vector and the image y axis, and the axis of the
+	 *     turn that closes the gap;
+	 *  3. it builds the turn with axis_angle_to_matrix() and applies it to the pose, so the
+	 *     horizon of the image becomes level;
+	 *  4. it recomputes the translation from the centre and rebuilds P.
+	 * The print at the end reports a bad result; the disabled block below is the older
+	 * version of the same turn around z. */
 	Camera Camera::GetUpCamera(double *up) const
 	{
 		double pos[3];

@@ -18,13 +18,11 @@
 #include <backends/imgui_impl_opengl3.h>
 
 #include <easy3d/core/point_cloud.h>
-#include <easy3d/core/quat.h>
 #include <easy3d/fileio/image_io.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/util/dialogs.h>
 #include <easy3d/util/file_system.h>
 #include <easy3d/viewer/camera.h>
-#include <easy3d/viewer/manipulated_camera_frame.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/model.h>
 #include <easy3d/viewer/opengl.h>
@@ -41,17 +39,33 @@
 #include "image_matching.h"
 #include "project.h"
 #include "sparse_reconstruction.h"
-#include "../../3rd_party/sfm/sfm_util.h"
+#include "sfm/sfm_util.h"
 
+
+// This file holds the main window of MVStudio: an Easy3D viewer with an ImGui panel.
+//
+// The window does five things:
+//  - it opens, creates and saves a project;
+//  - it runs the three steps: image matching, sparse reconstruction, dense reconstruction;
+//  - it shows the point cloud and the wireframe of every image camera;
+//  - it shows the log, the progress and the status line;
+//  - it moves the viewer camera to the pose of a chosen image.
+//
+// The frame is built in this order: pre_draw(), draw() (the scene), post_draw() (the panel).
+// A long action does not run inside a button handler. It is stored in pending_action_ and runs
+// at the end of post_draw(), so the window can draw new frames while it works.
 
 
 namespace {
 
     // The user interface has the mouse or the keyboard: the scene must not get the event too.
+    // ImGui sets these flags when the pointer is over a window or a field of the panel.
     bool imgui_wants_mouse() {
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
     }
 
+    // True when a field of the panel has the keyboard focus. The shortcuts of the viewer must
+    // stay off then, or typing in a text field also moves the camera.
     bool imgui_wants_keyboard() {
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
     }
@@ -59,6 +73,10 @@ namespace {
 } // namespace
 
 
+// Opens the log file and sends std::cout and std::cerr into the line buffer of the log.
+// The constructor runs before the constructor of easy3d::Viewer, so the messages that the
+// viewer prints while it is built also reach the panel.
+// The file is truncated at each start; the first line holds the date and the time.
 MvsLog::MvsLog(const std::string& file_name)
     : file_(file_name, std::ios::out | std::ios::trunc)
     , capture_(text_, scroll_to_bottom_, file_)
@@ -69,12 +87,17 @@ MvsLog::MvsLog(const std::string& file_name)
 }
 
 
+// Puts the two standard streams back. The file closes by itself.
 MvsLog::~MvsLog() {
     std::cout.rdbuf(old_cout_);
     std::cerr.rdbuf(old_cerr_);
 }
 
 
+// Builds the window and connects the two callbacks that keep the panel up to date.
+//  - the progress callback moves the progress bar and draws a frame during a long action;
+//  - the message callback trims the log and scrolls it to the end at each new line.
+// The member list must keep the order of the declaration in the header.
 MvsViewer::MvsViewer()
     : MvsLog("MVStudio.log")
     , easy3d::Viewer("MVStudio")
@@ -131,12 +154,16 @@ MvsViewer::MvsViewer()
 }
 
 
+// Frees the resources of the window. The destructor of easy3d::Viewer calls its own
+// cleanup(), not this one, so the call is here.
 MvsViewer::~MvsViewer() {
     // The destructor of easy3d::Viewer calls its own cleanup(), not this one.
     cleanup();
 }
 
 
+// Prepares ImGui, the font and the icons, then starts the batch run when a project file was
+// given on the command line.
 void MvsViewer::init() {
     Viewer::init();
 
@@ -146,6 +173,7 @@ void MvsViewer::init() {
     io.IniFilename = nullptr;   // do not write an imgui.ini file
 
     // A system font, drawn at the resolution of the screen.
+    // The first font that exists wins; 15 pixels is the size before the screen scale.
     float xscale = 1.0f, yscale = 1.0f;
     glfwGetWindowContentScale(window_, &xscale, &yscale);
     const float scale = std::max(1.0f, xscale);
@@ -184,6 +212,8 @@ void MvsViewer::init() {
 }
 
 
+// Destroys ImGui, the icons, the point cloud and the project. Also stops the progress
+// singleton, which may still hold a callback that points to this window.
 void MvsViewer::cleanup() {
     if (!window_)    // already cleaned up
         return;
@@ -210,6 +240,9 @@ void MvsViewer::cleanup() {
 }
 
 
+// Draws the scene into the part of the window that the panel leaves free.
+// The panel takes the left side and the toolbar the top, so the viewport and the scissor box
+// are set to the remaining area. The camera gets the size of that area, not of the window.
 void MvsViewer::draw() {
     // The toolbar, the panel and the status bar cover a part of the window. The scene is drawn
     // only in the area that is left.
@@ -240,6 +273,9 @@ void MvsViewer::draw() {
 }
 
 
+// Draws the panel, then runs the pending action, if any.
+// The action runs after the user interface is drawn: a long action can then draw new frames
+// and the user sees the progress bar move.
 void MvsViewer::post_draw() {
     Viewer::post_draw();
 
@@ -274,6 +310,8 @@ void MvsViewer::post_draw() {
 }
 
 
+// Draws one frame and shows it. It is called from the progress callback and from
+// post_draw(); the 50 ms guard keeps the redraw rate low when the work calls it often.
 void MvsViewer::pump_frame() {
     // One frame takes time, so draw at most one frame every 50 ms.
     const double now = glfwGetTime();
@@ -289,6 +327,8 @@ void MvsViewer::pump_frame() {
 }
 
 
+// Loads the nine icons of the toolbar from the resources folder next to the executable.
+// A missing file gives an empty icon, and the button shows its text only.
 void MvsViewer::load_icons() {
     const std::string dir = easy3d::file_system::executable_directory() + "/resources/";
     icon_new_ = icons::load(dir + "new.png");
@@ -303,6 +343,7 @@ void MvsViewer::load_icons() {
 }
 
 
+// Destroys the textures of the icons.
 void MvsViewer::release_icons() {
     icons::release(icon_new_);
     icons::release(icon_open_);
@@ -321,6 +362,8 @@ void MvsViewer::release_icons() {
 // ---------------------------------------------------------------------------------------------
 
 
+// Asks for a file name and creates an empty project there. The folder of the file becomes the
+// working directory of the dialogs. An old point cloud is removed.
 void MvsViewer::new_project() {
     const std::string file = easy3d::dialog::save("Please specify where to save your project file",
         working_directory_ + "/untitled.mvsproj", { "Project file (*.mvsproj)" });
@@ -342,6 +385,7 @@ void MvsViewer::new_project() {
 }
 
 
+// Asks for a project file and opens it. The dialog starts in the working directory.
 void MvsViewer::open_project_dialog() {
     const std::string file = easy3d::dialog::open("Open MVS project", working_directory_,
         { "Project file (*.mvsproj)" });
@@ -350,6 +394,9 @@ void MvsViewer::open_project_dialog() {
 }
 
 
+// Loads a project file, shows its images and reads the cameras of the last sparse step.
+// Returns false when the file is already open or cannot be read.
+// The point cloud of the old project is removed, because it belongs to other data.
 bool MvsViewer::open_project(const std::string& file) {
     if (file == project_file_) {
         LOG(WARNING) << "project already opened" << std::endl;
@@ -375,6 +422,7 @@ bool MvsViewer::open_project(const std::string& file) {
 }
 
 
+// Saves the project into its own file. Without a file it calls save_project_as().
 void MvsViewer::save_project() {
     if (!project_) {
         LOG(WARNING) << "please create a project first" << std::endl;
@@ -395,6 +443,8 @@ void MvsViewer::save_project() {
 }
 
 
+// Asks for a file name and saves the project there. The new folder becomes the working
+// directory of the dialogs.
 void MvsViewer::save_project_as() {
     if (!project_) {
         LOG(WARNING) << "please create a project first" << std::endl;
@@ -418,6 +468,8 @@ void MvsViewer::save_project_as() {
 }
 
 
+// Asks for a folder and adds the images that it contains to the project.
+// The project refuses a folder with fewer than three images.
 void MvsViewer::add_images() {
     if (!project_) {
         LOG(WARNING) << "please create a project first" << std::endl;
@@ -438,6 +490,8 @@ void MvsViewer::add_images() {
 }
 
 
+// Sets the ignore flag of the image that the panel selected, and writes it into the project.
+// An ignored image is skipped by the three steps.
 void MvsViewer::set_selected_image_ignored(bool ignored) {
     if (!project_ || selected_image_ < 0 || selected_image_ >= static_cast<int>(project_->images.size()))
         return;
@@ -447,6 +501,7 @@ void MvsViewer::set_selected_image_ignored(bool ignored) {
 }
 
 
+// Removes the selected image from the list of the project, and clears the selection.
 void MvsViewer::remove_selected_image() {
     if (!project_ || selected_image_ < 0 || selected_image_ >= static_cast<int>(project_->images.size()))
         return;
@@ -461,6 +516,7 @@ void MvsViewer::remove_selected_image() {
 // ---------------------------------------------------------------------------------------------
 
 
+// Asks for a point cloud file and opens it. The dialog starts in the working directory.
 void MvsViewer::open_point_cloud_dialog() {
     const std::string file = easy3d::dialog::open("Open point cloud", working_directory_,
         { "Point cloud format (*.ply)" });
@@ -469,6 +525,8 @@ void MvsViewer::open_point_cloud_dialog() {
 }
 
 
+// Loads a point cloud from a file, shows it and fits the camera to it.
+// Returns false when the file cannot be read.
 bool MvsViewer::open_point_cloud(const std::string& file) {
     std::shared_ptr<easy3d::PointCloud> cloud = easy3d::PointCloudIO::load(file);
     if (!cloud) {
@@ -487,6 +545,7 @@ bool MvsViewer::open_point_cloud(const std::string& file) {
 }
 
 
+// Asks for a file name and saves the point cloud there. A colored cloud keeps its colors.
 void MvsViewer::save_point_cloud() {
     if (!point_cloud_ || point_cloud_->n_vertices() == 0) {
         LOG(WARNING) << "the point cloud does not exist" << std::endl;
@@ -512,6 +571,9 @@ void MvsViewer::save_point_cloud() {
 // ---------------------------------------------------------------------------------------------
 
 
+// The batch mode: opens a project and runs the three steps without a user click.
+// The window is already open at this point, so the steps wait in pending_action_. The window
+// closes by itself when the last step is done.
 void MvsViewer::run_project(const std::string& file) {
     batch_project_.clear();
 
@@ -528,6 +590,10 @@ void MvsViewer::run_project(const std::string& file) {
 }
 
 
+// The three steps of a project, one after another, with a line in the log before each one.
+// The dense step needs the cameras of the sparse step, so the order is fixed.
+// The scene is updated after the sparse step and after the dense step, because both write
+// into the same point cloud.
 void MvsViewer::run_project_steps() {
     LOG(INFO) << "=== image matching ===" << std::endl;
     with_legacy_context([this] {
@@ -559,6 +625,13 @@ void MvsViewer::run_project_steps() {
 }
 
 
+// Runs an action with a legacy OpenGL 2.1 context, then makes the main context current again
+// and draws a frame.
+// The main window is a core profile with forward compatibility, which SiftGPU cannot use: it
+// compiles GLSL 1.20 shaders and calls fixed-function entry points. The hidden window has a
+// compatibility profile, and its context is small, because nothing is drawn into it.
+// When the legacy window cannot be made, the action still runs in the main context: it may
+// fail, but the user gets the error of the action and not a silent stop.
 void MvsViewer::with_legacy_context(const std::function<void()>& action) {
     // SiftGPU compiles GLSL 1.20 shaders, which a core profile does not accept. The action runs
     // in a hidden window that has a compatibility context.
@@ -589,6 +662,9 @@ void MvsViewer::with_legacy_context(const std::function<void()>& action) {
 }
 
 
+// Queues the image matching step. It needs the legacy context, so it runs inside
+// with_legacy_context(), and the project is saved afterwards, because the step writes the key
+// files and the match table into the project folders.
 void MvsViewer::image_matching() {
     if (!project_) {
         LOG(WARNING) << "empty project" << std::endl;
@@ -606,6 +682,8 @@ void MvsViewer::image_matching() {
 }
 
 
+// Queues the sparse step. It fills the point cloud with the triangulated points, then the
+// cameras of the bundle file are read and the scene is rebuilt and fitted.
 void MvsViewer::sparse_reconstruction() {
     if (!project_) {
         LOG(WARNING) << "empty project" << std::endl;
@@ -626,6 +704,8 @@ void MvsViewer::sparse_reconstruction() {
 }
 
 
+// Queues the dense step. It uses the cameras of the sparse step, so the sparse step must
+// have run before it. The result replaces the points of the cloud.
 void MvsViewer::dense_reconstruction() {
     if (!project_) {
         LOG(WARNING) << "empty project" << std::endl;
@@ -650,6 +730,10 @@ void MvsViewer::dense_reconstruction() {
 // ---------------------------------------------------------------------------------------------
 
 
+// Rebuilds the model that the viewer draws: one drawable for the points, plus the camera
+// wireframes. The old model is deleted first.
+// The model copies the positions, so the point cloud of the project stays the owner of the
+// data, and a new step can replace it without touching the scene.
 void MvsViewer::update_point_model() {
     if (point_cloud_model_) {
         delete_model(point_cloud_model_);
@@ -666,11 +750,13 @@ void MvsViewer::update_point_model() {
     for (auto v : point_cloud_->vertices())
         model->add_vertex(point_cloud_->position(v));
 
+    // One drawable holds all the points. The size and the color come from the panel.
     easy3d::PointsDrawable* points = model->add_points_drawable("points");
     points->update_vertex_buffer(model->points());
     points->set_default_color(point_color_);
     points->set_point_size(point_size_);
 
+    // A colored cloud, from the dense step or from a file, keeps the color of each point.
     auto colors = point_cloud_->get_vertex_property<easy3d::vec3>("v:color");
     if (per_point_color_ && colors) {
         points->update_color_buffer(colors.vector());
@@ -684,6 +770,8 @@ void MvsViewer::update_point_model() {
 }
 
 
+// Moves the camera so that the whole cloud fills the window. It does nothing when no model is
+// shown.
 void MvsViewer::fit_screen() {
     if (point_cloud_model_) {
         Viewer::fit_screen(point_cloud_model_);
@@ -692,6 +780,14 @@ void MvsViewer::fit_screen() {
 }
 
 
+// Reads the pose and the intrinsics of every image from the bundle file of the sparse step.
+//
+// The bundle file stores the cameras in the order of the image list, and it stores no image
+// names. The list file gives the names, so the code matches a camera to an image by name and
+// falls back to the index when a name is missing.
+// The bundle stores R (world to camera) and t, with the camera looking along -Z and y up. The
+// principal point is the center of the image, and the focal length is the same for x and y.
+// The image size is read from the header of the file, without decoding the pixels.
 void MvsViewer::load_image_cameras() {
     image_cameras_.clear();
     if (project_)
@@ -751,6 +847,11 @@ void MvsViewer::load_image_cameras() {
 }
 
 
+// Builds the wireframe of every camera: four rays from the center and the four edges of the
+// image plane, drawn in blue.
+// The size of a frustum is a small part of the diagonal of the cloud, so the cameras stay
+// visible at any scale of the scene.
+// The drawable is reused when it exists, so the lines move with a new reconstruction.
 void MvsViewer::update_cameras() {
     if (!point_cloud_model_)
         return;
@@ -799,36 +900,8 @@ void MvsViewer::update_cameras() {
 }
 
 
-void MvsViewer::look_through_image(int index) {
-    if (index < 0 || index >= static_cast<int>(image_cameras_.size()))
-        return;
-
-    const ImageCamera& pose = image_cameras_[index];
-    if (!pose.valid)
-        return;
-
-    // The bundle rotation maps world coordinates to camera coordinates.
-    const easy3d::mat3 Rt = easy3d::transpose(pose.R);
-    const easy3d::vec3 right = Rt * easy3d::vec3(1.0f, 0.0f, 0.0f);
-    const easy3d::vec3 up = Rt * easy3d::vec3(0.0f, 1.0f, 0.0f);
-    const easy3d::vec3 back = Rt * easy3d::vec3(0.0f, 0.0f, 1.0f);
-    const easy3d::vec3 position = -Rt * pose.t;
-
-    easy3d::mat3 rotation;
-    rotation.set_col(0, right);
-    rotation.set_col(1, up);
-    rotation.set_col(2, back);
-    easy3d::quat orientation;
-    orientation.set_from_rotation_matrix(rotation);
-
-    camera()->frame()->setPosition(position);
-    camera()->frame()->setOrientation(orientation);
-    if (pose.height > 0 && pose.fy > 0.0f)
-        camera()->setFieldOfView(2.0f * std::atan(pose.height / (2.0f * pose.fy)));
-    update();
-}
-
-
+// Deletes the model and the data of the point cloud. The cameras go with the model, because
+// they live in the same model.
 void MvsViewer::clear_point_cloud() {
     if (point_cloud_model_) {
         delete_model(point_cloud_model_);
@@ -839,6 +912,8 @@ void MvsViewer::clear_point_cloud() {
 }
 
 
+// Asks for a file name and writes the content of the window into that file.
+// The pixels are read from the back buffer, so the panel is in the image too.
 void MvsViewer::snapshot_screen() {
     const std::string file = easy3d::dialog::save("Please choose a file name",
         working_directory_ + "/snapshot.png", { "Image formats (*.png *.bmp)" });
@@ -864,8 +939,61 @@ void MvsViewer::snapshot_screen() {
 }
 
 
+// The number of points of the cloud, as the status bar shows it.
 int MvsViewer::num_points() const {
     return point_cloud_ ? static_cast<int>(point_cloud_->n_vertices()) : 0;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// the readiness of the three steps
+// ---------------------------------------------------------------------------------------------
+
+
+// Image matching needs three images at least, because the sparse step cannot start with fewer.
+// The ignored images do not count: the matching skips them.
+bool MvsViewer::can_match() const {
+    if (!project_)
+        return false;
+
+    int used = 0;
+    for (const ProjectImage& image : project_->images) {
+        if (!image.ignored)
+            ++used;
+    }
+    return used >= 3;
+}
+
+
+// The sparse step reads the list file, the match table and one .key file per image. It gives
+// up when one of them is missing, so the button waits for all of them.
+bool MvsViewer::can_sparse() {
+    if (!project_ || !project_->is_valid())
+        return false;
+    if (!file_system::is_file(project_->sfm_list_file))
+        return false;
+    if (!file_system::is_file(project_->sfm_match_table_file))
+        return false;
+
+    for (const ProjectImage& image : project_->images) {
+        if (image.ignored)
+            continue;
+        const std::string key_file = project_->sfm_keys_dir + "/" +
+            file_system::base_name(image.file) + ".key";
+        if (!file_system::is_file(key_file))
+            return false;
+    }
+    return true;
+}
+
+
+// The dense step converts the bundle file of the sparse step into the PMVS inputs, so it can
+// run only when that file exists. It also needs the image list, which gives the image names.
+bool MvsViewer::can_dense() {
+    if (!project_)
+        return false;
+    return file_system::is_file(project_->sfm_out_file) &&
+           file_system::is_file(project_->sfm_list_file);
 }
 
 
@@ -874,6 +1002,8 @@ int MvsViewer::num_points() const {
 // ---------------------------------------------------------------------------------------------
 
 
+// Keeps the end of the log. A long run writes many lines, and a text buffer that grows without
+// limit slows the panel down. The cut is made at a line break, so no line is half removed.
 void MvsViewer::trim_log() {
     // keep the last messages only
     std::string& text = log_text();
@@ -888,6 +1018,7 @@ void MvsViewer::trim_log() {
 }
 
 
+// Shows a message in the status bar. A duration of 0 keeps the message until the next one.
 void MvsViewer::set_status(const std::string& msg, double seconds) {
     status_message_ = msg;
     status_time_ = seconds > 0.0 ? glfwGetTime() + seconds : 0.0;
@@ -900,6 +1031,8 @@ void MvsViewer::set_status(const std::string& msg, double seconds) {
 // ---------------------------------------------------------------------------------------------
 
 
+// Handles a file dropped into the window: a project file is opened, any other file is read as
+// a point cloud. Only the first file counts.
 bool MvsViewer::drop_event(const std::vector<std::string>& filenames) {
     if (filenames.empty())
         return false;
@@ -911,6 +1044,8 @@ bool MvsViewer::drop_event(const std::vector<std::string>& filenames) {
 }
 
 
+// The four mouse handlers give the event to the scene only when the panel does not use the
+// mouse. Without this test a click on a button would also rotate the scene.
 bool MvsViewer::mouse_press_event(int x, int y, int button, int modifiers) {
     if (imgui_wants_mouse())
         return false;
@@ -939,6 +1074,8 @@ bool MvsViewer::mouse_scroll_event(int x, int y, int dx, int dy) {
 }
 
 
+// The keyboard goes to the panel while a field has the focus. Otherwise Ctrl+O opens a point
+// cloud and Ctrl+S saves one. Every other key goes to the viewer.
 bool MvsViewer::key_press_event(int key, int modifiers) {
     if (imgui_wants_keyboard())
         return false;
@@ -958,6 +1095,7 @@ bool MvsViewer::key_press_event(int key, int modifiers) {
 }
 
 
+// Text input goes to the panel while a field has the focus, and to the viewer otherwise.
 bool MvsViewer::char_input_event(unsigned int codepoint) {
     if (imgui_wants_keyboard())
         return false;

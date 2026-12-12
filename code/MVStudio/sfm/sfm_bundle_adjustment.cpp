@@ -28,6 +28,46 @@ namespace file_system = easy3d::file_system;
 
 namespace sfm {
 
+	/*
+	 * Incremental structure from motion. This file is a port of Bundle.cpp and
+	 * BundleTwo.cpp from Noah Snavely's bundler_sfm project.
+	 *
+	 * The reconstruction starts from two images and then repeats these steps:
+	 *   1. find the image that sees the largest number of existing 3D points;
+	 *   2. estimate the pose of that image from those points;
+	 *   3. triangulate the tracks that the new image makes visible;
+	 *   4. run bundle adjustment on all cameras and all points;
+	 *   5. drop points and cameras that stayed badly conditioned.
+	 *
+	 * Conventions used in the whole file:
+	 *   - A camera looks along its own -Z axis. A point is in front of a camera
+	 *     when its coordinate z in that camera frame is negative.
+	 *   - The image y axis points up, so a pixel is
+	 *         u = f * X / (-Z) + cx,   v = f * Y / (-Z) + cy,
+	 *     with (cx, cy) = (width/2, height/2).
+	 *   - R and t map a world point X to the camera frame: Xc = R * X + t.
+	 *   - The camera centre is C = -R^T * t.
+	 *   - camera_params_t::k holds two radial distortion terms. The projection
+	 *         xd = x * (1 + k[0]*r^2 + k[1]*r^4)
+	 *     takes the undistorted normalized point x to the distorted one, and r is
+	 *     the radius of the undistorted point.
+	 */
+
+	/*
+	 * Runs the incremental reconstruction.
+	 *
+	 * The method uses the tracks and the pairwise matches that were loaded before
+	 * the call. When an existing model is present it continues from it (see
+	 * initialize_bundle_adjust()). Otherwise it picks two images, solves their
+	 * relative pose and triangulates their matches.
+	 *
+	 * Side effects:
+	 *   - fills image_data_[i].camera for every registered image;
+	 *   - appends the new 3D points to point_data_;
+	 *   - writes the bundle file to option_.bundle_output_file;
+	 *   - when pset is not null, it also fills that cloud after each round, so the
+	 *     viewer can draw the points while the reconstruction runs.
+	 */
 	void SfM::run_sfm(easy3d::PointCloud* pset) {
 		LOG(INFO) << "running SfM..." << std::endl;
 
@@ -47,6 +87,8 @@ namespace sfm {
 
 		/* **** Run bundle adjustment! **** */
 
+		/* One camera slot for each image, even if some images stay unregistered.
+		 * One point slot for each track; a track gives at most one 3D point. */
 		camera_params_t *cameras = new camera_params_t[num_images]();
 		int max_pts = (int)track_data_.size(); // 1243742; /* HACK! */
 		easy3d::dvec3 *points = new easy3d::dvec3[max_pts]();
@@ -64,6 +106,7 @@ namespace sfm {
 		int curr_num_cameras, curr_num_pts;
 		int pt_count = 0;
 
+		/* No stored model: bootstrap the reconstruction from two images. */
 		if (num_init_cams == 0) {
 			bundle_pick_initial_pair(i_best, j_best, true);
 
@@ -83,7 +126,8 @@ namespace sfm {
 			dump_output_file(tmp_file, num_images, 2, curr_num_pts, added_order, cameras, points, colors, pt_views);
 #endif // _DEBUG
 
-			/* Run sfm for the first time */
+			/* Run sfm for the first time. start_camera = 0 keeps the first camera
+			 * fixed, so the gauge (position and scale) is set here. */
 			double error0 = run_bundle_adjustment(curr_num_pts, 2, 0, false, cameras, points, added_order, colors, pt_views);
 			LOG(INFO) << "focal lengths: " << cameras[0].f << ", " << cameras[1].f << std::endl;
 
@@ -116,6 +160,8 @@ namespace sfm {
 
 		int round = 0;
 		ProgressLogger progress(num_images);
+		/* One round adds a group of new cameras, then all their new points.
+		 * The loop stops when no image has enough matches to the model. */
 		while (curr_num_cameras < num_images) {
 			if (progress.is_canceled())
 				break;
@@ -129,6 +175,8 @@ namespace sfm {
 
 			printf("[SifterApp::BundleAdjust] max_matches = %d\n", max_matches);
 
+			/* Too few matches to the model means the image cannot be placed
+			 * reliably, and no other image will do better. */
 			if (max_matches < option_.min_num_feat_matches)
 				break; /* No more connections */
 
@@ -156,7 +204,8 @@ namespace sfm {
 				printf("[SifterApp::BundleAdjustFast] Adjusting camera %d\n",
 				image_set[i].first);
 
-			/* Now, throw the new cameras into the mix */
+			/* Now, throw the new cameras into the mix. A camera whose pose cannot
+			 * be solved is marked to stay out of the bundle. */
 			int image_count = 0;
 			for (int i = 0; i < num_added_images; i++) {
 				int next_idx = image_set[i].first;
@@ -344,6 +393,10 @@ namespace sfm {
 
 
 
+	/*
+	 * Comparison function for qsort(), used to sort reprojection errors in place.
+	 * Returns -1 when the first value is smaller, 1 when it is larger, else 0.
+	 */
 	static int compare_doubles(const void *d1, const void *d2)
 	{
 		double a = *(double *)d1;
@@ -356,6 +409,25 @@ namespace sfm {
 
 
 
+	/*
+	 * Runs bundle adjustment on all cameras and points and removes outliers.
+	 *
+	 * Parameters:
+	 *   num_pts          number of 3D points in init_pts;
+	 *   num_cameras      number of registered cameras;
+	 *   start_camera     index of the first camera that the solver may move.
+	 *                    The cameras before it stay fixed, which keeps the gauge;
+	 *   fix_points       true keeps the 3D points fixed and solves only cameras;
+	 *   init_camera_params, init_pts, added_order, colors   the scene to optimise;
+	 *   pt_views         for each point, the list of (camera index, key index) pairs;
+	 *   eps2             squared convergence tolerance for the solver;
+	 *   S, U, V, W       work arrays of the sparse solver, may be null;
+	 *   remove_outliers  repeat the optimisation after each outlier removal.
+	 *
+	 * Returns the mean reprojection error in pixels, or DBL_MAX when too few
+	 * points are left. Updates init_camera_params, init_pts and pt_views in place.
+	 * A removed point gets an empty view list, and its keys get extra = -2.
+	 */
 	double SfM::run_bundle_adjustment(int num_pts, int num_cameras, int start_camera,
 		bool fix_points, camera_params_t *init_camera_params,
 		easy3d::dvec3 *init_pts, int *added_order, easy3d::ivec3 *colors,
@@ -381,7 +453,9 @@ namespace sfm {
 				break;
 			}
 
-			/* Set up the vmask and projections */
+			/* Set up the vmask and projections.
+			 * vmask[i * num_cameras + c] is 1 when point i is visible in camera c.
+			 * projections holds the observed pixel of every visible pair, x then y. */
 			char *vmask = NULL;
 			double *projections = NULL;
 
@@ -415,6 +489,9 @@ namespace sfm {
 						arr_idx++;
 					}
 
+					/* Points without a view are skipped, so remap[] maps an input
+					 * index to a compact index (or -1). The solver only sees the
+					 * compact array nz_pts. */
 					remap[i] = nz_count;
 					nz_pts[nz_count] = init_pts[i];
 					nz_count++;
@@ -457,7 +534,10 @@ namespace sfm {
 					init_camera_params[i].t[1],
 					init_camera_params[i].t[2] };
 
-				/* Compute inverse distortion parameters */
+				/* Compute inverse distortion parameters.
+				 * The bundle stores the coefficients that distort the ideal point.
+				 * To undistort a photo we need the opposite polynomial, so fit it
+				 * in the radius range that the image covers. */
 				if (option_.estimate_distortion) {
 					double *k = init_camera_params[i].k;
 					double k_dist[6] = { 0.0, 1.0, 0.0, k[0], 0.0, k[1] };
@@ -531,13 +611,18 @@ namespace sfm {
 					}
 				}
 
-				/* Estimate the median of the distances */
+				/* Estimate the 80th percentile of the distances and use it as the
+				 * outlier threshold. The result is clamped to the range given by
+				 * the options, so one bad image cannot set an extreme threshold. */
 				double med = kth_element_copy(num_pts_proj,
 					static_cast<int>(std::lround(0.8 /* 0.9 */ * num_pts_proj)),
 					dists);
 
 				median_copy(num_pts_proj, dists);
 
+				/* A point is an outlier when its error is above 1.2 * 2 * the 80th
+				 * percentile. The factor 1.2 * 2 is a robust stand-in for
+				 * 2 standard deviations. */
 #define NUM_STDDEV 2.0 // 3.0 // 6.0
 				double thresh = 1.2 * NUM_STDDEV * med; /* k * stddev */
 				thresh = std::min(std::max(thresh, option_.min_proj_error_threshold), option_.max_proj_error_threshold);
@@ -650,6 +735,8 @@ namespace sfm {
 							added_order[v], k,
 							idx, get_key(added_order[v], k).extra);
 
+						/* -2 marks a key of a removed point. -1 means "no point".
+						 * The value stays negative, so the key can join a new track. */
 						get_key(added_order[v], k).extra = -2;
 					}
 
@@ -665,12 +752,15 @@ namespace sfm {
 			delete[] vmask;
 			delete[] projections;
 
+			/* Copy the optimised points back to the caller's array. */
 			for (int i = 0; i < num_pts; i++) {
 				if (remap[i] != -1) {
 					init_pts[i] = nz_pts[remap[i]];
 				}
 			}
 
+			/* With remove_outliers the camera is solved again on the
+			 * remaining points, until one round removes nothing. */
 			if (!remove_outliers) break;
 
 		} while (num_outliers > 0);
@@ -684,7 +774,19 @@ namespace sfm {
 
 
 	/* Initialize the bundle adjustment procedure (loading an existing
-	* model if one exists) */
+	* model if one exists)
+	*
+	* Clears the extra and track flags of every key, then copies the stored model
+	* (point_data_) back into the working arrays. Each point keeps its views, and
+	* the views are sorted by camera index.
+	*
+	* On return:
+	*   num_init_cams  number of cameras of the stored model (0 when there is none);
+	*   added_order    image index of every camera, in model order;
+	*   added_order_inv  inverse of added_order, -1 for an image without a camera;
+	*   cameras, points, colors  the stored values;
+	*   pt_views       the view lists of the points.
+	*/
 	void SfM::initialize_bundle_adjust(int &num_init_cams,
 		int *added_order,
 		int *added_order_inv,
@@ -788,7 +890,15 @@ namespace sfm {
 			sqrt(error / n));
 	}
 
-	/* Find the camera with the most matches to existing points */
+	/* Find the camera with the most matches to existing points.
+	 *
+	 * Skips the images that already have a camera and the images marked as ignored.
+	 * A match is a track of the image that already owns a 3D point with at least
+	 * one view. Ties keep the image with the lower index.
+	 *
+	 * Returns the image index, or -1 when no image has a match. Writes the number
+	 * of matches to max_matches and the parent camera index to parent_idx.
+	 */
 	int SfM::find_camera_with_most_matches(int num_cameras, int num_points,
 		int *added_order,
 		int &parent_idx, int &max_matches,
@@ -863,7 +973,12 @@ namespace sfm {
 		return i_best;
 	}
 
-	/* Find all cameras with at least N matches to existing points */
+	/* Find all cameras with at least N matches to existing points.
+	 *
+	 * The test is the same as in find_camera_with_most_matches(). Returns one
+	 * ImagePair for each such image; the second member is always -1, because the
+	 * pose is solved from all the points and not from one parent camera.
+	 */
 	std::vector<ImagePair> SfM::find_cameras_with_n_matches(int n,
 		int num_cameras,
 		int num_points,
@@ -919,7 +1034,16 @@ namespace sfm {
 	}
 
 
-	/* Triangulate a subtrack */
+	/* Triangulate a subtrack, that is a set of keys of the same track.
+	 *
+	 * Converts every key to an undistorted normalized ray, then calls
+	 * triangulate_n() with the matrices of the camera frames. After that it
+	 * projects the new point into every view and returns the RMS reprojection
+	 * error in pixels through error (0 when the point is good).
+	 *
+	 * explicit_camera_centers selects which translation convention is given to
+	 * triangulate_n(): the camera-centre form, or plain R*t form.
+	 */
 	easy3d::dvec3 SfM::triangulate_n_views(const ImageKeyVector &views,
 		int *added_order, camera_params_t *cameras,
 		double &error, bool explicit_camera_centers)
@@ -948,6 +1072,8 @@ namespace sfm {
 			matrix_product(3, 3, 3, 1, Kinv, p3, p_n);
 
 			// EDIT!!!
+			// The image rays of the bundle frame point along -Z, so the
+			// normalized direction is the negated homogeneous pixel.
 			pv[i] = easy3d::dvec2(-p_n[0], -p_n[1]);
 			pv[i] = undistort_normalized_point(pv[i], cameras[camera_idx]);
 
@@ -992,7 +1118,19 @@ namespace sfm {
 	}
 
 
-	/* Add new points to the bundle adjustment */
+	/* Add new points to the bundle adjustment.
+	 *
+	 * Collects the tracks that the registered cameras see but that own no 3D point
+	 * yet, then tests each track:
+	 *   - at least min_views keys;
+	 *   - at least one pair of rays with an angle above the option ray_angle_threshold;
+	 *   - a triangulation error below max_reprojection_error;
+	 *   - the point is in front of every camera of the track.
+	 * A track that passes all tests becomes a point, and its keys point to it.
+	 *
+	 * Returns the new number of points. reference_baseline is kept for the
+	 * original Bundler interface; the angle test replaces it here.
+	 */
 	int SfM::bundle_adjust_add_all_new_points(int num_points, int num_cameras,
 		int *added_order,
 		camera_params_t *cameras,
@@ -1037,7 +1175,8 @@ namespace sfm {
 				int seen = tracks_seen[track_idx];
 
 				if (seen == -1) {
-					/* We haven't yet seen this track, create a new track */
+					/* We haven't yet seen this track, create a new track.
+					 * tracks_seen maps a track id to its entry in new_tracks. */
 					tracks_seen[track_idx] = (int)new_tracks.size();
 
 					ImageKeyVector track;
@@ -1096,7 +1235,9 @@ namespace sfm {
 					if (angle > max_angle)
 						max_angle = angle;
 
-					/* Check that the angle between the rays is large enough */
+					/* Check that the angle between the rays is large enough.
+					 * A small angle means the two rays cross far away, so the
+					 * depth is ill-conditioned (the point can be a ghost). */
 					if (RAD2DEG(angle) >= option_.ray_angle_threshold) {
 						conditioned = true;
 					}
@@ -1119,6 +1260,8 @@ namespace sfm {
 				continue;
 			}
 
+			/* Every view must see the point in front of the camera: its
+			 * camera-frame z must be negative. */
 			bool all_in_front = true;
 			for (int j = 0; j < num_views; j++) {
 				int camera_idx = new_tracks[i][j].first;
@@ -1136,7 +1279,8 @@ namespace sfm {
 				continue;
 			}
 
-			/* All tests succeeded, so let's add the point */
+			/* All tests succeeded, so let's add the point. The colour comes
+			 * from the key in the first view of the track. */
 
 			fflush(stdout);
 
@@ -1179,6 +1323,16 @@ namespace sfm {
 	}
 
 
+	/*
+	 * Removes the points that are badly conditioned.
+	 *
+	 * For each point the method computes the largest angle between two rays from
+	 * the camera centres to the point. When that angle is below half of the
+	 * option ray_angle_threshold the depth is unreliable, so the point is dropped:
+	 * its views are cleared, its keys get extra = -1 and its colour turns blue.
+	 *
+	 * Returns the number of removed points.
+	 */
 	int SfM::remove_bad_points_and_cameras(int num_points, int num_cameras,
 		int *added_order,
 		camera_params_t *cameras,
@@ -1223,6 +1377,7 @@ namespace sfm {
 				}
 			}
 
+			/* Too narrow a triangle: the point may sit at a wrong depth. */
 			if (RAD2DEG(max_angle) < 0.5 * option_.ray_angle_threshold) {
 				printf("[RemoveBadPointsAndCamera] "
 					"Removing point %d with angle %0.3f\n",
@@ -1252,7 +1407,16 @@ namespace sfm {
 
 
 	/* Pick a good initial pair of cameras to bootstrap the bundle
-	* adjustment */
+	* adjustment.
+	*
+	* The pair must have many matches and a high inlier ratio of the two-view
+	* geometry. The score is 1 / inlier_ratio, so a pair whose matches nearly all
+	* agree wins. A pair with more than MATCH_THRESHOLD matches and a score above
+	* SCORE_THRESHOLD is the first choice; the backup choice accepts MIN_MATCHES.
+	*
+	* Writes the image indices to i_best and j_best. When initial_pair_ is set in
+	* the options, that pair is used without any search.
+	 */
 	void SfM::bundle_pick_initial_pair(int &i_best, int &j_best,
 		bool use_init_focal_only)
 	{
@@ -1306,6 +1470,8 @@ namespace sfm {
 					continue;
 				}
 
+				/* Score = 1 / inlier ratio of the pair. A low ratio means many
+				 * matches disagree with the two-view geometry, so the pair is worse. */
 				double score = 0.0;
 				double ratio = transforms_[idx].inlier_ratio;
 				if (ratio == 0.0) {
@@ -1363,7 +1529,16 @@ namespace sfm {
 	}
 
 
-	/* Setup the initial camera pair for bundle adjustment */
+	/* Setup the initial camera pair for bundle adjustment.
+	 *
+	 * Loads the keys of the two images, solves the relative pose (see
+	 * estimate_relative_pose2()) and puts the first camera at the origin with an
+	 * identity rotation. The scale of the model is fixed here, so the first pair
+	 * defines the units of the whole reconstruction.
+	 *
+	 * Then it triangulates the matches of the pair and fills points, colors and
+	 * pt_views for them. Returns the number of initial points.
+	 */
 	int SfM::setup_initial_camera_pair(int i_best, int j_best,
 		double &init_focal_length_0,
 		double &init_focal_length_1,
@@ -1387,7 +1562,8 @@ namespace sfm {
 		set_camera_constraints(i_best, cameras + 0);
 		set_camera_constraints(j_best, cameras + 1);
 
-		/* Put first camera at origin */
+		/* Put first camera at origin: identity rotation and zero translation.
+		 * The bundle keeps this camera fixed through start_camera = 0. */
 		cameras[0].R[0] = 1.0;  cameras[0].R[1] = 0.0;  cameras[0].R[2] = 0.0;
 		cameras[0].R[3] = 0.0;  cameras[0].R[4] = 1.0;  cameras[0].R[5] = 0.0;
 		cameras[0].R[6] = 0.0;  cameras[0].R[7] = 0.0;  cameras[0].R[8] = 1.0;
@@ -1463,7 +1639,8 @@ namespace sfm {
 			double x_proj = get_key(i_best, key_idx1).x;
 			double y_proj = get_key(i_best, key_idx1).y;
 
-			/* Back project the point to a constant depth */
+			/* Back project the point to a constant depth, or triangulate the
+			 * pair when the relative pose is known. */
 			if (!solved_for_extrinsics) {
 				double x_pt = (x_proj / option_.init_focal_length) * INITIAL_DEPTH;
 				double y_pt = (y_proj / option_.init_focal_length) * INITIAL_DEPTH;
@@ -1489,6 +1666,8 @@ namespace sfm {
 
 				// 			printf(" tri.error[%d] = %0.3f\n", i, error);
 
+				/* A large reprojection error after triangulation means the
+				 * match is probably wrong, so the point is not added. */
 				if (error > option_.projection_estimation_threshold) {
 					printf(" skipping point\n");
 					continue;
@@ -1524,6 +1703,31 @@ namespace sfm {
 
 
 
+	/*
+	 * Places one new image in the model and refines its pose.
+	 *
+	 * Steps:
+	 *   1. collect the 3D points of the model that this image sees, with their
+	 *      pixel positions in the image;
+	 *   2. solve the pose with find_and_verify_camera() (a RANSAC over the
+	 *      projection matrix);
+	 *   3. choose the focal length: keep the initial one when it is within a
+	 *      factor 1.4 of the solved one, else take the solved value;
+	 *   4. refine the camera and the points with refine_camera_and_points().
+	 *
+	 * Parameters:
+	 *   data          the image data; its keys are loaded here;
+	 *   image_idx     index of the image;
+	 *   camera_idx    slot that the new camera will take in added_order;
+	 *   num_cameras, num_points, added_order, points, cameras, pt_views
+	 *                 the current model;
+	 *   parent        unused, kept for the Bundler interface;
+	 *   success_out   set to false when the image cannot be placed;
+	 *   refine_cameras_and_points  false refines only the new camera.
+	 *
+	 * Returns the new camera, or a default camera when the pose fails. On success
+	 * the keys of the image point to their 3D points and those points gain a view.
+	 */
 	camera_params_t SfM::bundle_initialize_image(ImageData &data,
 		int image_idx, int camera_idx,
 		int num_cameras, int num_points,
@@ -1585,6 +1789,8 @@ namespace sfm {
 			num_pts_solve++;
 		}
 
+		/* Too few known points: skip this image. It may be tried again after
+		 * the next round, when the model has more points. */
 		if (num_pts_solve < option_.min_num_feat_matches) {
 			printf("[BundleInitializeImage] Couldn't initialize\n");
 
@@ -1643,6 +1849,8 @@ namespace sfm {
 			/* Set up the new camera */
 			memcpy(camera_new.R, Rinit, 9 * sizeof(double));
 
+			/* find_and_verify_camera() returns the camera centre in tinit.
+			 * The bundle stores R*t instead, so convert: t = -R^T * centre. */
 			matrix_transpose_product(3, 3, 3, 1, Rinit, tinit, camera_new.t);
 			matrix_scale(3, 1, camera_new.t, -1.0, camera_new.t);
 
@@ -1663,6 +1871,10 @@ namespace sfm {
 				if (init > obs) ratio = init / obs;
 				else            ratio = obs / init;
 
+				/* Trust the initial focal length when the solved value agrees
+				 * with it. A solved value far from it is less reliable than the
+				 * value that the image list gives, so keep the initial one and
+				 * add the soft constraint of the bundle. */
 				if (ratio < 1.4) {
 					camera_new.f = data.init_focal;
 					if (option_.constrain_focal)
@@ -1719,6 +1931,8 @@ namespace sfm {
 				option_.max_proj_error_threshold);
 		}
 
+		/* A camera with fewer than 8 inliers, or with a focal length smaller
+		 * than a tenth of the image width, is not usable. */
 		if ((int)inliers.size() < 8 || camera_new.f < 0.1 * data.width()) {
 			printf("[BundleInitializeImage] Bad camera\n");
 			if (success_out)
@@ -1739,7 +1953,8 @@ namespace sfm {
 			return dummy;
 		}
 
-		/* Point the keys to their corresponding points */
+					/* Point the keys to their corresponding points, so the next
+			 * bundle adjustment sees the new views. */
 		num_inliers = (int)inliers.size();
 		for (int i = 0; i < num_inliers; i++) {
 			int inlier_idx = inliers[i];
@@ -1769,7 +1984,13 @@ namespace sfm {
 	}
 
 
-	/* Set constraints on cameras */
+	/* Set constraints on cameras.
+	 *
+	 * Adds the soft constraint that holds the two radial distortion terms near
+	 * zero, as Bundler does with m_distortion_weight. The solver reads the
+	 * arrays constrained, constraints and weights of camera_params_t.
+	 * Does nothing when the options do not estimate distortion.
+	 */
 	void SfM::set_camera_constraints(int cam_idx, camera_params_t *params) {
 		if (!option_.estimate_distortion)
 			return;
@@ -1787,6 +2008,12 @@ namespace sfm {
 	}
 
 
+	/*
+	 * Adds the soft constraint that keeps the focal length near its initial value.
+	 *
+	 * data gives the initial focal length (in pixels) and the options give the
+	 * weight. A weight of 0 or a missing initial focal length means no constraint.
+	 */
 	void SfM::set_focal_constraint(const ImageData &data, camera_params_t *params) {
 		if (option_.constrain_focal_weight <= 0.0 || data.init_focal <= 0.0)
 			return;
@@ -1799,7 +2026,16 @@ namespace sfm {
 	}
 
 
-	/* Refine a given camera and the points it observes */
+	/* Refine a given camera and the points it observes.
+	 *
+	 * Alternates two steps until the inlier set stops shrinking:
+	 *   - refine the camera from the current points;
+	 *   - move each point with refine_points(), using the new camera.
+	 * When remove_outliers is set, the points that fall outside the reprojection
+	 * thresholds are dropped and their indices are remapped.
+	 *
+	 * Returns the indices (in the input arrays) of the points that survived.
+	 */
 	std::vector<int> SfM::refine_camera_and_points(const ImageData &data,
 		int num_points,
 		easy3d::dvec3 *points, easy3d::dvec2 *projs,
@@ -1909,6 +2145,16 @@ namespace sfm {
 	}
 
 
+	/*
+	 * Solves the relative pose of the first camera pair with the five-point
+	 * algorithm (estimate_pose_5_point()).
+	 *
+	 * The camera matrices come from the initial focal lengths. The result is
+	 * written into camera2 only: camera2.R = R0 and camera2.t = -R0^T * t0, so
+	 * the camera centre is t0. camera1 stays at the origin.
+	 *
+	 * Returns false when no essential matrix could be found.
+	 */
 	bool SfM::estimate_relative_pose2(int i1, int i2,
 		camera_params_t &camera1,
 		camera_params_t &camera2)
@@ -1953,6 +2199,13 @@ namespace sfm {
 	}
 
 
+	/*
+	 * Moves the points seen by one camera, keeping that camera fixed.
+	 *
+	 * Each point is triangulated again from its stored views plus the new camera,
+	 * then the method measures the reprojection error of the point in the new
+	 * camera. Returns the RMS error in pixels.
+	 */
 	double SfM::refine_points(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
 		int *pt_idxs, camera_params_t *cameras,
 		int *added_order,
@@ -1965,6 +2218,7 @@ namespace sfm {
 		for (int i = 0; i < num_points; i++) {
 			int pt_idx = pt_idxs[i];
 
+			/* The stored views plus the new camera make the view list. */
 			int num_views = (int)pt_views[pt_idx].size() + 1;
 
 			if (num_views < 2) continue;

@@ -1,6 +1,10 @@
 get_filename_component(PROJECT_NAME ${CMAKE_CURRENT_SOURCE_DIR} NAME)
 project(${PROJECT_NAME})
 
+# The structure-from-motion library of the sparse step. It links Easy3D, SBA and the
+# geometry helpers, and its target is 'sfm'.
+add_subdirectory(sfm)
+
 set(${PROJECT_NAME}_HEADERS
     dense_reconstruction.h
     icons.h
