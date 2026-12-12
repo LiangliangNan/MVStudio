@@ -266,6 +266,7 @@ MvsViewer::MvsViewer()
     , last_pump_(0.0)
 {
     set_background_color(easy3d::vec4(1.0f, 1.0f, 1.0f, 1.0f));
+    show_corner_axes_ = false;
 
     // The corner axes are drawn above the status bar.
     const float dpi = dpi_scaling();
