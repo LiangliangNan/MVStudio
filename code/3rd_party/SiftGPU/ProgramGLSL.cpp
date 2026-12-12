@@ -1337,8 +1337,9 @@ void ShaderBagGLSL::WriteOrientationCodeToStream(std::ostream& out)
 	"			bins[3]), bins[4]), bins[5]), bins[6]), bins[7]), bins[8]);\n"
 	"	maxh2 = max(maxh4.xy, maxh4.zw); maxh = vec4(max(maxh2.x, maxh2.y));";
 
-	char *testpeak_code;
-	char *savepeak_code;
+	// They point to string literals, so they are const.
+	const char *testpeak_code;
+	const char *savepeak_code;
 
 	//save two/three/four orientations with the largest votings?
 

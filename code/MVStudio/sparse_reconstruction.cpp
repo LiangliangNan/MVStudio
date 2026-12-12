@@ -58,9 +58,11 @@ bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */) {
 // The library reads the keys and the matches, and writes the bundle file.
 void SparseReconstruction::run_sfm(easy3d::PointCloud* pset) {
 	if (!project_ || !project_->is_valid()) {
-		LOG(WARNING) << "invalid project" << std::endl;
+		LOG(WARNING) << "sparse reconstruction skipped: the project is not valid" << std::endl;
 		return;
 	}
+
+	LOG(INFO) << "=== sparse reconstruction ===" << std::endl;
 
 	SfmOption option;
 	option.list_file = project_->sfm_list_file;

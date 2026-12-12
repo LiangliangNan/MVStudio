@@ -34,3 +34,16 @@ target_include_directories(3rd_cmvs-pmvs PRIVATE
         )
 
 set_target_properties(3rd_cmvs-pmvs PROPERTIES FOLDER "3rd_party")
+
+# The upstream sources use sprintf(), and they include CImg, which shifts negative values
+# and calls memcpy with non-trivial types. Changing that code is not our job, so these
+# warnings are turned off for this target only. All the other targets keep the full set.
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(3rd_cmvs-pmvs PRIVATE
+            -Wno-deprecated-declarations
+            -Wno-shift-negative-value
+            )
+endif ()
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(3rd_cmvs-pmvs PRIVATE -Wno-nontrivial-memcall)
+endif ()

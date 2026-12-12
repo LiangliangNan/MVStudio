@@ -32,7 +32,7 @@ namespace sfm {
 	 * image, so it is built after the list is read.
 	 */
 	void SfM::load_image_names() {
-        LOG(INFO) << "list file: " << option_.list_file << std::endl;
+        LOG(DETAIL) << "list file: " << option_.list_file << std::endl;
 
 		// Two readers are available. The C++ stream reader below is disabled because
 		// on macOS it could read only short paths. The C reader is used instead.
@@ -342,7 +342,7 @@ namespace sfm {
 			return;
 		}
 
-		LOG(INFO) << "dumping points to ply file (" 
+		LOG(DETAIL) << "dumping points to ply file (" 
 			<< num_good_pts << " points)" << std::endl;
 
 		/* write the ply header */

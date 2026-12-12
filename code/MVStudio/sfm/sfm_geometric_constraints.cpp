@@ -128,7 +128,7 @@ namespace sfm {
 
 		int num_inliers = (int)inliers.size();
 #ifdef _DEBUG
-		LOG(INFO) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
+		LOG(DETAIL) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
 #endif // _DEBUG
 		if (remove_bad_matches) {
 			/* Refine the matches */
@@ -150,7 +150,7 @@ namespace sfm {
 
 			memcpy(transforms_[offset].fmatrix, F, 9 * sizeof(double));
 #ifdef _DEBUG
-			LOG(INFO) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
+			LOG(DETAIL) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
 #endif // _DEBUG
 			return true;
 		}
@@ -260,7 +260,7 @@ namespace sfm {
 
 		int num_inliers = (int)inliers.size();
 #ifdef _DEBUG
-		LOG(INFO) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
+		LOG(DETAIL) << "inliers [" << idx1 << ", " << idx2 << "] = " << num_inliers << " out of " << list.size() << std::endl;
 #endif // _DEBUG
 		if (remove_bad_matches) {
 			/* Refine the matches */

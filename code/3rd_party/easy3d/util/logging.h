@@ -33,6 +33,8 @@
 #include <iostream>
 #include <sstream>
 #include <streambuf>
+#include <cstdlib>
+#include <string>
 
 // A small replacement of the logging of Easy3D: the messages go to the standard error.
 // The library glog, which Easy3D uses, is not part of this copy.
@@ -40,21 +42,51 @@
 namespace easy3d {
 
     enum LogSeverity {
+        LOG_DETAIL,     // per image, per pair, per iteration: off unless asked for
         LOG_INFO,
         LOG_WARNING,
         LOG_ERROR
     };
 
+    /**
+     * @brief True when the detail messages are written too.
+     * @details Detail messages describe each image, each pair or each iteration of a step.
+     *      They are off by default, because the step-level messages say enough. Set the
+     *      environment variable MVSTUDIO_LOG_DETAIL to 1 to see them; they help to find the
+     *      place where a step goes wrong.
+     */
+    inline bool detail_log() {
+        static const bool on = std::getenv("MVSTUDIO_LOG_DETAIL") != nullptr;
+        return on;
+    }
+
     class LogMessage {
     public:
         explicit LogMessage(LogSeverity severity) : severity_(severity) { ++counter(); }
 
+        // Every message starts with its level, so the log shows at a glance what is a failure.
         ~LogMessage() {
+            if (severity_ == LOG_DETAIL && !detail_log())
+                return;
+
+            const char* tag = "[info]  ";
             if (severity_ == LOG_ERROR)
-                std::cerr << "error: ";
+                tag = "[error] ";
             else if (severity_ == LOG_WARNING)
-                std::cerr << "warning: ";
-            std::cerr << stream_.str() << std::endl;
+                tag = "[warning] ";
+            else if (severity_ == LOG_DETAIL)
+                tag = "[detail] ";
+
+            // The caller often ends the message with std::endl; that newline is dropped here,
+            // because the message gets exactly one at its end.
+            std::string body = stream_.str();
+            while (!body.empty() && (body.back() == '\n' || body.back() == '\r'))
+                body.pop_back();
+
+            // The tag and the text must leave in one write: std::cerr is unbuffered, so every
+            // '<<' flushes, and the tag would become a line of its own.
+            const std::string line = std::string(tag) + body + "\n";
+            std::cerr << line;
         }
 
         std::ostream& stream() { return stream_; }
@@ -108,27 +140,66 @@ namespace easy3d {
             if (c == traits_type::eof())
                 return traits_type::not_eof(c);
             const char ch = static_cast<char>(c);
-            if (ch == '\n')
+            if (ch == '\n') {
                 flush_line();
-            else
+            } else {
+                // The line of PMVS is built by several threads.
+                std::lock_guard<std::mutex> lock(mutex());
                 line_ += ch;
+            }
             return c;
         }
 
+        // A flush does not end a line, because std::cerr flushes after every '<<'. PMVS builds
+        // one line from several small writes, for example "STATUS: " and then the counts; a
+        // flush here would put each piece on a line of its own. Only '\n' ends a line.
         int sync() override {
-            flush_line();
             return 0;
         }
 
     private:
+        // True when the line already starts with its level, so no level is added.
+        static bool has_level_tag(const std::string& line) {
+            return line.compare(0, 6, "[info]") == 0 ||
+                   line.compare(0, 9, "[warning]") == 0 ||
+                   line.compare(0, 7, "[error]") == 0 ||
+                   line.compare(0, 8, "[detail]") == 0;
+        }
+
+        // PMVS writes its log from several threads, so guard the shared text, file and line.
+        static std::mutex& mutex() {
+            static std::mutex mtx;
+            return mtx;
+        }
+
         void flush_line() {
             if (line_.empty())
                 return;
-            // PMVS writes its log from several threads, so guard the shared text and file.
-            static std::mutex mtx;
-            std::lock_guard<std::mutex> lock(mtx);
-            append_log(text_, log_file_, line_ + "\n");
+
+            // One line of the log. A tab becomes a space, because a tab aligns differently in
+            // each view, and the blanks at the end carry no information. A line that is empty
+            // after this cleaning is not written at all.
+            std::string text = line_;
             line_.clear();
+            for (char& c : text) {
+                if (c == '\t')
+                    c = ' ';
+            }
+            while (!text.empty() && text.back() == ' ')
+                text.pop_back();
+            if (text.empty())
+                return;
+
+            // A line without a level, for example a message of the SfM or the PMVS code, is
+            // an information line.
+            std::string line;
+            if (has_level_tag(text))
+                line = text;
+            else
+                line = "[info]  " + text;
+
+            std::lock_guard<std::mutex> lock(mutex());
+            append_log(text_, log_file_, line + "\n");
             scroll_ = true;
             if (on_message_)
                 on_message_();

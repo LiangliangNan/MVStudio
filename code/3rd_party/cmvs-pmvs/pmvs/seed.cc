@@ -231,7 +231,9 @@ void Cseed::collectCells(const int index0, const int index1,
     for (int y = 0; y < gheight; ++y) {
       const float fy = (y + 0.5) * m_fm.m_csize - 0.5f;
       float fx = (- line[1] * fy - line[2]) / line[0];
-      fx = max((float)(INT_MIN + 3.0f), std::min((float)(INT_MAX - 3.0f), fx));
+      // Keep fx inside the range of an int; 2147483520 is the largest float below INT_MAX.
+      const float limit = 2147483520.0f;
+      fx = max(-limit, std::min(limit, fx));
       
       const int ix = ((int)floor(fx + 0.5f)) / m_fm.m_csize;
       if (0 <= ix && ix < gwidth)
@@ -246,7 +248,8 @@ void Cseed::collectCells(const int index0, const int index1,
     for (int x = 0; x < gwidth; ++x) {
       const float fx = (x + 0.5) * m_fm.m_csize - 0.5f;
       float fy = (- line[0] * fx - line[2]) / line[1];
-      fy = max((float)(INT_MIN + 3.0f), std::min((float)(INT_MAX - 3.0f), fy));
+      const float limit = 2147483520.0f;
+      fy = max(-limit, std::min(limit, fy));
       
       const int iy = ((int)floor(fy + 0.5f)) / m_fm.m_csize;
       if (0 <= iy && iy < gheight)

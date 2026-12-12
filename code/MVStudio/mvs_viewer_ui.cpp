@@ -98,32 +98,45 @@ void MvsViewer::draw_toolbar() {
     toolbar_separator();
 
     // The steps need a project, and each step needs the result of the step before it.
-    // A button is enabled only when its step can run; the tooltip of a disabled button says
-    // which result is missing.
+    // A step button is inside ImGui::BeginDisabled() when its step cannot run: ImGui then
+    // grays the button out and takes no click. The tooltip of the button says which result is
+    // missing.
     // The action does not run here: it is stored and runs after this frame is drawn, so
     // the window can show the progress of the work.
-    const bool match_ready = can_match();
-    if (icons::button("##match", icon_match_,
-            match_ready ? "Image matching (SIFT)"
-                        : "Image matching: open a project with at least 3 images",
-            match_ready))
-        pending_action_ = [this] { image_matching(); };
+    const auto step_button = [this](const char* id, const Icon& icon, bool ready,
+                                    const char* ready_text, const char* blocked_text,
+                                    const std::function<void()>& action) {
+        ImGui::BeginDisabled(!ready);
+        const bool clicked = icons::button(id, icon, "", true);
+        ImGui::EndDisabled();
+
+        // The label of the button is drawn here, because ImGui does not report a hover on a
+        // disabled item unless the flag says so.
+        if (!busy_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", ready ? ready_text : blocked_text);
+
+        if (clicked)
+            pending_action_ = action;
+    };
+
+    step_button("##match", icon_match_, can_match(),
+        "Image matching (SIFT)",
+        "Image matching: needs an open project with at least 3 images",
+        [this] { image_matching(); });
 
     ImGui::SameLine();
-    const bool sparse_ready = can_sparse();
-    if (icons::button("##sparse", icon_sparse_,
-            sparse_ready ? "Sparse reconstruction (SfM)"
-                         : "Sparse reconstruction: run image matching first",
-            sparse_ready))
-        pending_action_ = [this] { sparse_reconstruction(); };
+    // The sparse step waits for the result of this session's image matching, and the dense
+    // step waits for the result of this session's sparse step.
+    step_button("##sparse", icon_sparse_, matching_done_,
+        "Sparse reconstruction (SfM)",
+        "Sparse reconstruction: run image matching first",
+        [this] { sparse_reconstruction(); });
 
     ImGui::SameLine();
-    const bool dense_ready = can_dense();
-    if (icons::button("##dense", icon_dense_,
-            dense_ready ? "Dense reconstruction (PMVS)"
-                        : "Dense reconstruction: run sparse reconstruction first",
-            dense_ready))
-        pending_action_ = [this] { dense_reconstruction(); };
+    step_button("##dense", icon_dense_, sparse_done_,
+        "Dense reconstruction (PMVS)",
+        "Dense reconstruction: run sparse reconstruction first",
+        [this] { dense_reconstruction(); });
 
     toolbar_separator();
 

@@ -259,17 +259,24 @@ protected:
     bool can_match() const;
 
     /**
-     * @brief True when the sparse reconstruction can run.
-     * @details It needs the results of the image matching: the image list file, the match table
-     *      and one .key file for every image that is not ignored.
+     * @brief True when the image matching wrote all of its results.
+     * @details It checks the image list file, the match table and one .key file for every
+     *      image that is not ignored. The matching step calls it to learn whether it worked.
      */
     bool can_sparse();
 
     /**
-     * @brief True when the dense reconstruction can run.
-     * @details It needs the bundle file, which the sparse reconstruction writes.
+     * @brief True when the sparse step wrote the bundle file that the dense step reads.
      */
     bool can_dense();
+
+    /**
+     * @brief Clears the result of both steps of this session.
+     * @details The steps of the toolbar stay disabled until they run again. It is called
+     *      whenever the project or its images change, because the old results no longer
+     *      belong to the new data.
+     */
+    void reset_step_state();
 
     /** @brief Runs the three steps of a project, see run_project(). */
     void run_project_steps();
@@ -281,6 +288,11 @@ private:
     std::string project_file_;      // the path of the open project file
     std::string working_directory_; // the folder of the project, used to build the other paths
     int selected_image_;            // the row of the image list, or -1 when no row is selected
+
+    // The result of the two steps of this session. A step button stays disabled until the step
+    // before it ran and wrote its files; the files of an earlier session do not count.
+    bool matching_done_;
+    bool sparse_done_;
 
     std::shared_ptr<easy3d::PointCloud> point_cloud_;  // the data: points, colors and normals
     easy3d::PointCloud* point_cloud_model_;            // the same data as the model of the scene

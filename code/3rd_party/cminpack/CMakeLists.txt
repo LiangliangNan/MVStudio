@@ -97,3 +97,10 @@ add_subdirectory (cmake)
 #add_subdirectory (examples)
 
 set_target_properties(3rd_cminpack PROPERTIES FOLDER "3rd_party")
+
+# On macOS the BLAS calls of this upstream code (cblas_dnrm2 and others) are marked as
+# deprecated in favour of the ILP64 interface. That is a platform change, not a fault of the
+# code, so the warning is turned off for this target only.
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(3rd_cminpack PRIVATE -Wno-deprecated-declarations)
+endif ()

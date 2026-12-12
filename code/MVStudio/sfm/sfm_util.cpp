@@ -375,7 +375,7 @@ namespace sfm {
 		const camera_params_t &camera,
 		const std::string &out)
 	{
-		LOG(INFO) << "Undistorting image " << file_system::simple_name(in) << std::endl;
+		LOG(DETAIL) << "Undistorting image " << file_system::simple_name(in) << std::endl;
 		fflush(stdout);
 
 		std::vector<unsigned char> img;

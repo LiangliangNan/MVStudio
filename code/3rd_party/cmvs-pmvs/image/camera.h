@@ -105,12 +105,11 @@ inline Vec3f Ccamera::project(const Vec4f& coord,
   else
     vtmp /= vtmp[2];
   
-  vtmp[0] = std::max((float)(INT_MIN + 3.0f),
-		     std::min((float)(INT_MAX - 3.0f),
-			      vtmp[0]));
-  vtmp[1] = std::max((float)(INT_MIN + 3.0f),
-		     std::min((float)(INT_MAX - 3.0f),
-			      vtmp[1]));
+  // Keep the values inside the range of an int, so the callers can cast them safely.
+  // 2147483520 is the largest float that is smaller than INT_MAX.
+  const float kProjectionLimit = 2147483520.0f;
+  vtmp[0] = std::max(-kProjectionLimit, std::min(kProjectionLimit, vtmp[0]));
+  vtmp[1] = std::max(-kProjectionLimit, std::min(kProjectionLimit, vtmp[1]));
   
   return vtmp;
 };

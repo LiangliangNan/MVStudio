@@ -666,7 +666,7 @@ namespace sfm {
 
 	/* Allocate memory and stop the program when the allocation fails. The
 	 * 'where' text goes into the error message, so the caller can be found. */
-	static void *safe_malloc(int n, char *where)
+	static void *safe_malloc(int n, const char *where)
 	{
 		void *mem = malloc(n);
 

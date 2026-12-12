@@ -66,21 +66,24 @@ ImageMatching::~ImageMatching() {
  */
 void ImageMatching::apply() {
 	if (!project_ || !project_->is_valid()) {
-		LOG(WARNING) << "invalid project" << std::endl;
+		LOG(WARNING) << "image matching skipped: the project is not valid" << std::endl;
 		return;
 	}
+
+	// A header separates the steps in the log.
+	LOG(INFO) << "=== image matching ===" << std::endl;
 
 	image_features.clear();
 	easy3d::StopWatch w;
 
-	LOG(INFO) << "extracting key points..." << std::endl;
+	LOG(DETAIL) << "extracting key points..." << std::endl;
 	extract_key_points();
-	LOG(INFO) << "done. time: " << w.elapsed_seconds() << std::endl;
+	LOG(INFO) << "key points extracted in " << w.elapsed_seconds() << " seconds" << std::endl;
 
 	w.start();
-	LOG(INFO) << "matching the images..." << std::endl;
+	LOG(DETAIL) << "matching the images..." << std::endl;
 	match_key_points();
-	LOG(INFO) << "done. time: " << w.elapsed_seconds() << std::endl;
+	LOG(INFO) << "images matched in " << w.elapsed_seconds() << " seconds" << std::endl;
 }
 
 
@@ -138,7 +141,7 @@ void ImageMatching::extract_key_points() {
 
 	image_features.clear();
 
-	LOG(INFO) << project_->images.size() << " images in the project" << std::endl;
+	LOG(DETAIL) << project_->images.size() << " images in the project" << std::endl;
 
 	// One progress step per project image, ignored images included, so the count matches.
 	ProgressLogger progress(int(project_->images.size()));
@@ -179,7 +182,7 @@ void ImageMatching::extract_key_points() {
 			<< " h: " << image_height << " f: " << focal_length_in_pixels << std::endl;
 
 		int num = sift->GetFeatureNum();	// get feature count
-		LOG(INFO) << file_system::simple_name(name) << ": " << num << " key points" << std::endl;
+		LOG(DETAIL) << file_system::simple_name(name) << ": " << num << " key points" << std::endl;
   
 		// Read the keys back from the GPU: faster than reading the .key file again.
 		std::vector<SiftGPU::SiftKeypoint> keys;

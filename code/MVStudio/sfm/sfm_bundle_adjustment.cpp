@@ -113,7 +113,7 @@ namespace sfm {
 			added_order[0] = i_best;
 			added_order[1] = j_best;
 
-			LOG(INFO) << "Adjusting cameras " << i_best << " and " << j_best << " (score = " << max_score << ")" << std::endl;
+			LOG(DETAIL) << "Adjusting cameras " << i_best << " and " << j_best << " (score = " << max_score << ")" << std::endl;
 
 			/* **** Set up the initial cameras **** */
 			double init_focal_length_0 = 0.0, init_focal_length_1 = 0.0;
@@ -129,7 +129,7 @@ namespace sfm {
 			/* Run sfm for the first time. start_camera = 0 keeps the first camera
 			 * fixed, so the gauge (position and scale) is set here. */
 			double error0 = run_bundle_adjustment(curr_num_pts, 2, 0, false, cameras, points, added_order, colors, pt_views);
-			LOG(INFO) << "focal lengths: " << cameras[0].f << ", " << cameras[1].f << std::endl;
+			LOG(DETAIL) << "focal lengths: " << cameras[0].f << ", " << cameras[1].f << std::endl;
 
 			if (pset) {
 				pset->clear();
@@ -278,7 +278,7 @@ namespace sfm {
 				//printf("  focal lengths:\n");
 
 				for (int i = 0; i < curr_num_cameras; i++) {
-					LOG(INFO) << "focal length for image [" << i << "](" << file_system::simple_name(image_data_[added_order[i]].image_file) << "): "
+					LOG(DETAIL) << "focal length for image [" << i << "](" << file_system::simple_name(image_data_[added_order[i]].image_file) << "): "
 						<< cameras[i].f << " (" << image_data_[added_order[i]].init_focal << ")" << std::endl;
 // 					printf("   [%03d] %0.3f (%0.3f) %s %d; %0.3e %0.3e\n",
 // 						i, cameras[i].f,
@@ -320,12 +320,12 @@ namespace sfm {
 		double sfm_time = w.elapsed_seconds();
 
 		/* Dump output */
-		LOG(INFO) << "saving results..." << std::endl;
+		LOG(DETAIL) << "saving results..." << std::endl;
 		w.start();
 		dump_output_file(option_.bundle_output_file,
 			num_images, curr_num_cameras, curr_num_pts,
 			added_order, cameras, points, colors, pt_views);
-		LOG(INFO) << "saving results done. Time: " << w.elapsed_seconds() << std::endl;
+		LOG(DETAIL) << "saving results done. Time: " << w.elapsed_seconds() << std::endl;
 
 		/* Save the camera parameters and points */
 
@@ -378,7 +378,7 @@ namespace sfm {
 		delete[] points;
 		delete[] colors;
 
-		LOG(INFO) << "setting up matches from bundle-adjusted points..." << std::endl;
+		LOG(DETAIL) << "setting up matches from bundle-adjusted points..." << std::endl;
 		set_matches_from_points();
 
 		//for (int i = 0; i < num_images; i++) {
@@ -516,7 +516,7 @@ namespace sfm {
 				point_constraints_, option_.point_constraint_weight,
 				fix_points ? 1 : 0, eps2, V, S, U, W);
 
-			LOG(INFO) << "bundle adjustment took " << w.elapsed_seconds() << " seconds" << std::endl;
+			LOG(DETAIL) << "bundle adjustment took " << w.elapsed_seconds() << " seconds" << std::endl;
 
 			/* Check for outliers */
 
@@ -705,7 +705,7 @@ namespace sfm {
 			}
 
 			if (num_dists > 0)
-				LOG(INFO) << "mean reprojection error: " << (dist_total / num_dists)
+				LOG(DETAIL) << "mean reprojection error: " << (dist_total / num_dists)
 				          << " px (" << num_dists << " projections)" << std::endl;
 
 			/* Remove outlying points */
@@ -746,7 +746,7 @@ namespace sfm {
 				num_outliers = (int)outliers.size();
 				total_outliers += num_outliers;
 
-				LOG(INFO) << "removing " << num_outliers << " outliers" << std::endl;
+				LOG(DETAIL) << "removing " << num_outliers << " outliers" << std::endl;
 			}
 
 			delete[] vmask;

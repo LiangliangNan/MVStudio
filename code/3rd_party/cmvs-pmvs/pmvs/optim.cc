@@ -13,6 +13,10 @@ using namespace Patch;
 using namespace PMVS3;
 using namespace std;
 
+// A value that no score can reach, so it marks 'nothing found yet'. It is INT_MAX/2 as a
+// float: 1073741824 is exact in a float, while 1073741823 is not and the compiler warns.
+static const float kNoScore = 1073741824.0f;
+
 Coptim* Coptim::m_one = NULL;
 
 Coptim::Coptim(CfindMatch& findMatch) : m_fm(findMatch) {
@@ -254,7 +258,7 @@ void Coptim::setRefImage(Cpatch& patch, const int id) {
   setINCCs(patch, inccs, indexes, id, 1);
   
   int refindex = -1;
-  float refncc = INT_MAX/2;
+  float refncc = kNoScore;
   for (int i = 0; i < (int)indexes.size(); ++i) {
     const float sum = accumulate(inccs[i].begin(), inccs[i].end(), 0.0f);
     if (sum < refncc) {
@@ -282,7 +286,7 @@ void Coptim::setRefConstraintImages(Cpatch& patch, const float nccThreshold,
   setINCCs(patch, inccs, patch.m_images, id, 1);
   
   int refindex = -1;
-  float refncc = INT_MAX/2;
+  float refncc = kNoScore;
   for (int i = 0; i < (int)patch.m_images.size(); ++i) {
     const float sum = accumulate(inccs[i].begin(), inccs[i].end(), 0.0f);
     if (sum < refncc) {
@@ -479,7 +483,7 @@ void Coptim::computeUnits(const Patch::Cpatch& patch,
   vector<float>::iterator bfine = units.begin();
 
   while (bimage != eimage) {
-    *bfine = INT_MAX/2;
+    *bfine = kNoScore;
     
     *bfine = getUnit(*bimage, patch.m_coord);
     Vec4f ray = m_fm.m_pss.m_photos[*bimage].m_center - patch.m_coord;
@@ -488,7 +492,7 @@ void Coptim::computeUnits(const Patch::Cpatch& patch,
     if (0.0 < denom)
       *bfine /= denom;
     else
-      *bfine = INT_MAX/2;
+      *bfine = kNoScore;
     
     ++bimage;
     ++bfine;

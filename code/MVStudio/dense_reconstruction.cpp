@@ -17,6 +17,9 @@ namespace file_system = easy3d::file_system;
 #include <algorithm>
 #include <cassert>
 #include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
 #include <vector>
 
 
@@ -24,6 +27,36 @@ namespace file_system = easy3d::file_system;
 using namespace sfm;
 
 namespace {
+
+// Sends the output of PMVS away from the log while it lives.
+//
+// PMVS writes a long progress text to std::cout and std::cerr: the option summary, one line
+// for every image, the counts of every filter round, and so on. The log keeps the result of
+// the step, not that text. The text goes to a buffer instead; if PMVS throws, the end of the
+// buffer goes to the log, because it says where the work stopped.
+class PmvsOutput {
+public:
+	PmvsOutput() {
+		old_out_ = std::cout.rdbuf(buffer_.rdbuf());
+		old_err_ = std::cerr.rdbuf(buffer_.rdbuf());
+	}
+
+	~PmvsOutput() {
+		std::cerr.rdbuf(old_err_);
+		std::cout.rdbuf(old_out_);
+	}
+
+	PmvsOutput(const PmvsOutput&) = delete;
+	PmvsOutput& operator=(const PmvsOutput&) = delete;
+
+	std::string text() const { return buffer_.str(); }
+
+private:
+	std::ostringstream buffer_;
+	std::streambuf* old_out_ = nullptr;
+	std::streambuf* old_err_ = nullptr;
+};
+
 
 // Copies the reconstructed patches into a point cloud. The color of a patch is
 // the average color of the images that see it.
@@ -155,7 +188,7 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 
 	//undistort images
 
-	LOG(INFO) << "undistorting images..." << std::endl;
+	LOG(DETAIL) << "undistorting images..." << std::endl;
 
 	// PMVS expects pinhole images: each image is resampled with the inverse distortion
 	// of its camera, and the focal length alone describes the result.
@@ -178,7 +211,7 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 		progress.next();
 	}
 
-	LOG(INFO) << "undistorting images done" << std::endl;
+	LOG(DETAIL) << "undistorting images done" << std::endl;
 
 	return true;
 }
@@ -188,9 +221,11 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 // The patches go into pset when it is not null, and into <pmvs>/models/dense.ply.
 bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 	if (!project_ || !project_->is_valid()) {
-		LOG(WARNING) << "invalid project" << std::endl;
+		LOG(WARNING) << "dense reconstruction skipped: the project is not valid" << std::endl;
 		return false;
 	}
+
+	LOG(INFO) << "=== dense reconstruction ===" << std::endl;
 
 	if (convert_bundler_to_pmvs()) {
 		LOG(INFO) << "running PMVS..." << std::endl;
@@ -206,11 +241,43 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 
 		PMVS3::CfindMatch findMatch;
 		findMatch.init(option);
-		findMatch.run();
 
-		LOG(INFO) << "PMVS done. Time: " << w.elapsed_seconds() << std::endl;
+		// The progress text of PMVS does not go to the log; a failure does.
+		bool pmvs_ok = true;
+		std::string pmvs_error;
+		std::string pmvs_text;
+		{
+			PmvsOutput output;
+			try {
+				findMatch.run();
+			}
+			catch (const std::exception& e) {
+				pmvs_ok = false;
+				pmvs_error = e.what();
+				pmvs_text = output.text();
+			}
+		}
 
-		LOG(INFO) << "saving results..." << std::endl;
+		if (!pmvs_ok) {
+			LOG(ERROR) << "PMVS failed: " << pmvs_error << std::endl;
+
+			// The end of the text says where PMVS stopped. The old lines are not needed.
+			std::istringstream lines(pmvs_text);
+			std::vector<std::string> kept;
+			std::string line;
+			while (std::getline(lines, line)) {
+				if (!line.empty())
+					kept.push_back(line);
+			}
+			const std::size_t first = kept.size() > 20 ? kept.size() - 20 : 0;
+			for (std::size_t i = first; i < kept.size(); ++i)
+				LOG(ERROR) << kept[i] << std::endl;
+			return false;
+		}
+
+		LOG(INFO) << "PMVS finished in " << w.elapsed_seconds() << " seconds" << std::endl;
+
+		LOG(DETAIL) << "saving results..." << std::endl;
 		w.start();
 		//Liangliang: change if you want to save intermediate results 
 		bool export_patch = true;
@@ -219,15 +286,19 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 		if (pset)
 			patches_to_point_cloud(findMatch, pset);
 
-		// Write dense.patch (the patches), dense.pset (the point set) and dense.ply.
-		findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
-        LOG(INFO) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
+		// Write dense.patch (the patches), dense.pset (the point set) and dense.ply. The write
+		// prints a few lines of its own; they are not part of the log.
+		{
+			PmvsOutput output;
+			findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
+		}
+        LOG(DETAIL) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
 		
 		// Save the same cloud as a PLY file, with normals and colors, for other programs.
 		std::string ply_file = project_->pmvs_models_dir + "/dense.ply";
 		if (pset)
 			easy3d::PointCloudIO::save(ply_file, pset);
-		LOG(INFO) << "saving results done. Time: " << w.elapsed_seconds() << std::endl;
+		LOG(INFO) << "results saved in " << w.elapsed_seconds() << " seconds" << std::endl;
 	}
 
 	return true;

@@ -186,21 +186,21 @@ namespace sfm {
 			} /* for loop over features */
 		} /* for loop over images */
 
-		LOG(INFO) << "found " << pt_idx << " points" << std::endl;
+		LOG(DETAIL) << "found " << pt_idx << " points" << std::endl;
 
 		if (pt_idx != (int)tracks.size()) {
 			LOG(ERROR) << "point count inconsistent" << std::endl;
 		}
 
 		/* Clear match lists */
-		LOG(INFO) << "clearing match lists..." << std::endl;
+		LOG(DETAIL) << "clearing match lists..." << std::endl;
 
 
 		/* Create the new consistent match lists.
 		 * Each image keeps two parallel lists: the track index of every visible
 		 * point, and the key index of that point in the image. The two lists have
 		 * the same length, and the same position describes the same view. */
-		LOG(INFO) << "creating consistent match lists..." << std::endl;
+		LOG(DETAIL) << "creating consistent match lists..." << std::endl;
 
 		int num_pts = pt_idx;
 		for (int i = 0; i < num_pts; i++) {
@@ -218,7 +218,7 @@ namespace sfm {
 		/* Save the tracks */
 		track_data_ = tracks;
 
-		LOG(INFO) << "done" << std::endl;
+		LOG(DETAIL) << "done" << std::endl;
 
 		//////////////////////////////////////////////////////////////////////////
 
@@ -254,7 +254,7 @@ namespace sfm {
 	 * compute_tracks. A key without a track keeps its old value.
 	 */
 	void SfM::set_tracks(int image) {
-		LOG(INFO) << "setting tracks for image " << image << std::endl;
+		LOG(DETAIL) << "setting tracks for image " << image << std::endl;
 
 		ImageData &img_data = image_data_[image];
 		assert(img_data.keys_loaded);

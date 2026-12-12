@@ -76,14 +76,18 @@ namespace {
 // Opens the log file and sends std::cout and std::cerr into the line buffer of the log.
 // The constructor runs before the constructor of easy3d::Viewer, so the messages that the
 // viewer prints while it is built also reach the panel.
-// The file is truncated at each start; the first line holds the date and the time.
+// The file keeps the runs of the earlier starts; each run begins with a line that holds the
+// date and the time.
 MvsLog::MvsLog(const std::string& file_name)
-    : file_(file_name, std::ios::out | std::ios::trunc)
+    : file_(file_name, std::ios::out | std::ios::app)
     , capture_(text_, scroll_to_bottom_, file_)
     , old_cout_(std::cout.rdbuf(&capture_))
     , old_cerr_(std::cerr.rdbuf(&capture_))
 {
-    easy3d::append_log(text_, file_, "=== " + easy3d::string::from_current_time() + " ===\n");
+    // A rule marks the start of this run, with the date and the time of the start. The file
+    // keeps the runs of the earlier starts.
+    easy3d::append_log(text_, file_,
+        "[info]  ===== MVStudio, " + easy3d::string::from_current_time() + " =====\n");
 }
 
 
@@ -104,6 +108,8 @@ MvsViewer::MvsViewer()
     , project_(nullptr)
     , working_directory_(".")
     , selected_image_(-1)
+    , matching_done_(false)
+    , sparse_done_(false)
     , point_cloud_model_(nullptr)
     , per_point_color_(true)
     , point_size_(3.0f)
@@ -377,6 +383,7 @@ void MvsViewer::new_project() {
         project_file_ = file;
         working_directory_ = easy3d::file_system::parent_directory(file);
         selected_image_ = -1;
+        reset_step_state();
         clear_point_cloud();
         set_status("Project created");
     }
@@ -414,6 +421,7 @@ bool MvsViewer::open_project(const std::string& file) {
     project_file_ = file;
     working_directory_ = easy3d::file_system::parent_directory(file);
     selected_image_ = -1;
+    reset_step_state();
     clear_point_cloud();
     load_image_cameras();
     LOG(INFO) << "project loaded" << std::endl;
@@ -435,7 +443,7 @@ void MvsViewer::save_project() {
     }
 
     if (project_->save(project_file_)) {
-        LOG(INFO) << "project saved" << std::endl;
+        LOG(DETAIL) << "project saved" << std::endl;
         set_status("Project saved");
     }
     else
@@ -460,7 +468,7 @@ void MvsViewer::save_project_as() {
     if (project_->save(file)) {
         project_file_ = file;
         working_directory_ = easy3d::file_system::parent_directory(file);
-        LOG(INFO) << "project saved" << std::endl;
+        LOG(DETAIL) << "project saved" << std::endl;
         set_status("Project saved");
     }
     else
@@ -483,6 +491,7 @@ void MvsViewer::add_images() {
 
     if (project_->add_images(dir)) {
         selected_image_ = -1;
+        reset_step_state();
         set_status("Images added");
     }
     else
@@ -498,6 +507,9 @@ void MvsViewer::set_selected_image_ignored(bool ignored) {
 
     project_->images[selected_image_].ignored = ignored;
     project_->set_ignore_image(project_->images[selected_image_].file, ignored);
+
+    // The steps skip the ignored images, so the results of the earlier steps are out of date.
+    reset_step_state();
 }
 
 
@@ -508,6 +520,7 @@ void MvsViewer::remove_selected_image() {
 
     project_->images.erase(project_->images.begin() + selected_image_);
     selected_image_ = -1;
+    reset_step_state();
 }
 
 
@@ -594,14 +607,14 @@ void MvsViewer::run_project(const std::string& file) {
 // The dense step needs the cameras of the sparse step, so the order is fixed.
 // The scene is updated after the sparse step and after the dense step, because both write
 // into the same point cloud.
+// Each step writes its own header line, so the log of the batch mode has the same layout as
+// the log of the same steps started by hand.
 void MvsViewer::run_project_steps() {
-    LOG(INFO) << "=== image matching ===" << std::endl;
     with_legacy_context([this] {
         ImageMatching matching(project_);
         matching.apply();
     });
 
-    LOG(INFO) << "=== sparse reconstruction ===" << std::endl;
     if (!point_cloud_)
         point_cloud_ = std::make_shared<easy3d::PointCloud>();
     {
@@ -612,7 +625,6 @@ void MvsViewer::run_project_steps() {
     update_point_model();
     fit_screen();
 
-    LOG(INFO) << "=== dense reconstruction ===" << std::endl;
     {
         DenseReconstruction dense(project_);
         dense.run_pmvs(point_cloud_.get());
@@ -620,7 +632,8 @@ void MvsViewer::run_project_steps() {
     update_point_model();
     fit_screen();
 
-    LOG(INFO) << "=== reconstruction done: " << num_points() << " points ===" << std::endl;
+    LOG(INFO) << "=== reconstruction finished: " << num_points() << " points ==="
+              << std::endl;
     glfwSetWindowShouldClose(window_, GLFW_TRUE);
 }
 
@@ -672,11 +685,17 @@ void MvsViewer::image_matching() {
     }
 
     pending_action_ = [this] {
+        // New key points and matches make the results of the two later steps invalid.
+        reset_step_state();
+
         with_legacy_context([this] {
             ImageMatching matching(project_);
             matching.apply();
         });
         save_project();
+
+        // The step is done only when it wrote all of its files.
+        matching_done_ = can_sparse();
         update();
     };
 }
@@ -694,8 +713,13 @@ void MvsViewer::sparse_reconstruction() {
         if (!point_cloud_)
             point_cloud_ = std::make_shared<easy3d::PointCloud>();
 
+        sparse_done_ = false;
+
         SparseReconstruction sparse(project_);
         sparse.apply(point_cloud_.get());
+
+        // The step is done only when it wrote the bundle file.
+        sparse_done_ = can_dense();
 
         load_image_cameras();
         update_point_model();
@@ -994,6 +1018,17 @@ bool MvsViewer::can_dense() {
         return false;
     return file_system::is_file(project_->sfm_out_file) &&
            file_system::is_file(project_->sfm_list_file);
+}
+
+
+// The step buttons are enabled one by one: image matching, then the sparse step, then the
+// dense step. A new project, another project or a change of the images clears both results,
+// so the user runs the steps again on the new data. The files of an earlier run of the same
+// project do not enable a step by themselves, because the results of this session are what
+// the next step works on.
+void MvsViewer::reset_step_state() {
+    matching_done_ = false;
+    sparse_done_ = false;
 }
 
 

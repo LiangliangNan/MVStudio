@@ -88,7 +88,7 @@ namespace sfm {
 			for (unsigned int j = 0; j < remove.size(); j++) {
 				int idx2 = remove[j];
 				match_table_.remove_match(MatchIndex(i, idx2));
-				LOG(INFO) << "Removing [" << i << ", " << idx2 << "]" << std::endl;
+				LOG(DETAIL) << "Removing [" << i << ", " << idx2 << "]" << std::endl;
 			}
 		}
 	}
@@ -180,7 +180,7 @@ namespace sfm {
 			}
 		}
 
-		LOG(INFO) << "Removed " << num_removed << " matches from pair (" << i1 << ", " << i2 << ")" << std::endl;
+		LOG(DETAIL) << "Removed " << num_removed << " matches from pair (" << i1 << ", " << i2 << ")" << std::endl;
 	}
 
 	/* Remove matches close to the bottom edge of the two given images.
@@ -224,7 +224,7 @@ namespace sfm {
 			}
 		}
 
-		LOG(INFO) << "Removed " << num_removed << " matches from pair (" << i1 << ", " << i2 << ")" << std::endl;
+		LOG(DETAIL) << "Removed " << num_removed << " matches from pair (" << i1 << ", " << i2 << ")" << std::endl;
 	}
 
 

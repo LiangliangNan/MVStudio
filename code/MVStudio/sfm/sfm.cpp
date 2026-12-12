@@ -39,14 +39,14 @@ namespace sfm {
 
 		/* Step 1: the image list. It also gives the image size and the focal length
 		 * that the bundle adjustment starts from. */
-		LOG(INFO) << "loading image names..." << std::endl;
+		LOG(DETAIL) << "loading image names..." << std::endl;
 		load_image_names();
 		if (image_data_.empty()) {
             LOG(ERROR) << "empty image data" << std::endl;
 			return;
 		}
 		int num_images = num_of_images();
-		LOG(INFO) << "done. " << num_images << " images." << std::endl;
+		LOG(DETAIL) << "done. " << num_images << " images." << std::endl;
 
 		/* Step 2: the camera position constraints, when the option asks for them. */
 		if (option_.use_camera_constraints)
@@ -60,12 +60,12 @@ namespace sfm {
  		{
 			/* Step 3: the matches. A key can match several keys of another image;
 			 * keep the best one only. */
-			LOG(INFO) << "loading match table..." << std::endl;
+			LOG(DETAIL) << "loading match table..." << std::endl;
 			load_match_table();
 			prune_multiple_matches();
 
 			/* Step 4: the SIFT keys of every image. The matches point into them. */
-			LOG(INFO) << "loading keys..." << std::endl;
+			LOG(DETAIL) << "loading keys..." << std::endl;
 			load_keys();
 
 			/* Step 5: drop the keys near the image border. Such keys often sit on a
