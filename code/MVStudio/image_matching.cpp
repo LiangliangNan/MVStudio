@@ -78,14 +78,14 @@ void ImageMatching::extract_key_points() {
         return;
 	}
 
-	char * argv[] = { "-fo", "-1", "-v", "0", "-tc2", "7680", "-b", "-nomc" };//
+	const char* argv[] = { "-fo", "-1", "-v", "0", "-tc2", "7680", "-b", "-nomc" };
 	//-fo -1    staring from -1 octave 
 	//-v 1      only print out # feature and overall time
 	//-tc <num> set a soft limit to number of detected features
 	// NEW: by default SiftGPU will try to fit the cap of GPU memory, and reduce the working 
 	// dimension so as to not allocate too much. This feature can be disabled by -nomc
-	int argc = sizeof(argv)/sizeof(char*);
-	sift->ParseParam(argc, argv);
+	int argc = sizeof(argv) / sizeof(argv[0]);
+	sift->ParseParam(argc, const_cast<char**>(argv));
 	//sift->SetMaxDimension(8000);
 
 	///////////////////////////////////////////////////////////////////////
@@ -188,7 +188,6 @@ void ImageMatching::match_key_points() {
 	int num = (int)image_features.size();
 	ProgressLogger progress(num * (num - 1) / 2);
 
-	int count = 0;
 	for ( int i = 0; i < num; ++i) {
 		const std::vector<SiftGPU::SiftKeypoint>& keys1 = image_features[i].keys;
 		const std::vector<float>& descriptors1 = image_features[i].descriptors;
@@ -237,12 +236,6 @@ void ImageMatching::match_key_points() {
 				int id2 = match_buf[k][1];
 				output << id1 << " " << id2 << " " << std::endl;
 
-				//key1 in the first image matches with key2 in the second image
-// 				const SiftGPU::SiftKeypoint & key1 = keys1[id1];
-// 				const SiftGPU::SiftKeypoint & key2 = keys2[id2];
-// 				(key1.x, key1.y);
-// 				(key2.x, key2.y);
-					
 			}
 			output << std::endl;
 

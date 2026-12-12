@@ -65,12 +65,13 @@ void SparseReconstruction::run_sfm(easy3d::PointCloud* pset) {
 	option.output_directory = project_->sfm_output_dir;
 	option.image_directory = project_->image_dir;
 	option.key_directory = project_->sfm_keys_dir;
+	// The recipe of the Bundler README: the focal length is soft-constrained and
+	// the radial distortion is estimated. The SfM library holds the distortion
+	// terms near zero, as Bundler does, so they cannot run away.
 	option.fixed_focal_length = false;
 	option.constrain_focal = true;
-	    // The Qt values, so the bundle settles where the Qt bundle settles.
 	option.constrain_focal_weight = 0.0001;
 	option.estimate_distortion = true;
-	//option.skip_full_bundle = true;
 
 	sfm::SfM s(option);
 	s.apply(pset);

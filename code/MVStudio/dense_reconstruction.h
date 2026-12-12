@@ -1,13 +1,8 @@
-
 #ifndef _DENSE_RECONSTRUCTION_H_
 #define _DENSE_RECONSTRUCTION_H_
 
 
-#include "sparse_reconstruction.h"
-
-
 #include <string>
-#include <vector>
 
 
 class Project;

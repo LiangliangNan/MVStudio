@@ -1,9 +1,0 @@
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et007.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et006.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et004.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et005.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et001.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et000.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et002.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et003.jpg w: 640 h: 480 f: 768
-/Users/lnan/Documents/Projects/MVStudio/data/ET/et008.jpg w: 640 h: 480 f: 768

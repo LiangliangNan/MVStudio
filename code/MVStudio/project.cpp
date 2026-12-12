@@ -152,15 +152,17 @@ bool Project::is_valid() {
 	//////////////////////////////////////////////////////////////////////////
 	
 	// check if all images exist
-	unsigned int count = 0;
+	int missing = 0;
 	for (std::size_t i = 0; i < images.size(); ++i) {
 		const std::string&  file = images[i].file;
 		if (!file_system::is_file(file)) {
 			LOG(WARNING) << "missing image \'" << file_system::simple_name(file) << "\'" << std::endl;
 			images[i].ignored = true;
-			count++;
+			missing++;
 		}
 	}
+	if (missing > 0)
+		LOG(WARNING) << missing << " of " << images.size() << " images are missing and ignored" << std::endl;
 
 	return true;
 }

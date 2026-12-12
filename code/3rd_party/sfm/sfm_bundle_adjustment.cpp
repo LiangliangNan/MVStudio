@@ -1771,7 +1771,19 @@ namespace sfm {
 
 	/* Set constraints on cameras */
 	void SfM::set_camera_constraints(int cam_idx, camera_params_t *params) {
+		if (!option_.estimate_distortion)
+			return;
 
+		// Hold the two radial distortion terms near zero, as Bundler does
+		// (m_distortion_weight in Bundle.cpp). Without this term the solver is free
+		// to push the coefficients far from zero, and the images cannot be
+		// undistorted with the result.
+		params->constrained[7] = 1;
+		params->constrained[8] = 1;
+		params->constraints[7] = 0.0;
+		params->constraints[8] = 0.0;
+		params->weights[7] = 1.0e2;
+		params->weights[8] = 1.0e2;
 	}
 
 

@@ -1,2 +1,0 @@
-- pass the point cloud pointer to pmvs (it fills the point cloud with the new computed points);
-- visualizes the cameras
