@@ -59,6 +59,13 @@ The project file keeps the path of each image.
 
 Prebuilt executables (for **macOS**, **Linux**, and **Windows**) can be downloaded [here](https://github.com/LiangliangNan/MVStudio/releases).
 
+The macOS package is signed ad hoc, not notarized: it has no Apple Developer ID. On the
+first start, macOS may say that it cannot check the app. Allow it in **System Settings >
+Privacy & Security** (Open Anyway). If macOS says that the app is damaged, remove the
+quarantine mark once:
+
+    xattr -cr /Applications/MVStudio.app
+
 ### Build from Source
 
 All third-party libraries are in the `code/3rd_party` folder. You need:

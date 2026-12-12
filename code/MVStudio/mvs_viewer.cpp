@@ -478,10 +478,12 @@ void MvsViewer::pump_frame() {
 }
 
 
-// Loads the nine icons of the toolbar from the resources folder next to the executable.
+// Loads the nine icons of the toolbar from the resources folder.
+// The folder is next to the executable, or in Contents/Resources of the macOS application
+// bundle, which is where a signed bundle keeps its files.
 // A missing file gives an empty icon, and the button shows its text only.
 void MvsViewer::load_icons() {
-    const std::string dir = easy3d::file_system::executable_directory() + "/resources/";
+    const std::string dir = easy3d::setting::resource_directory() + "/";
     icon_new_ = icons::load(dir + "new.png");
     icon_open_ = icons::load(dir + "open.png");
     icon_save_ = icons::load(dir + "save.png");

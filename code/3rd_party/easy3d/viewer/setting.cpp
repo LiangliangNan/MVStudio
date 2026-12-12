@@ -95,30 +95,25 @@ namespace easy3d {
 
 		// resource directory (containing color maps, shaders, textures, etc.)
 		std::string resource_directory() {
+            // Look for "resources" next to the executable first. A macOS application bundle
+            // keeps the same folder as "Contents/Resources", with a capital letter, so both
+            // spellings are tried: some volumes tell the two apart.
+            static const std::string names[] = {"/resources", "/Resources"};
+
             std::string parent = file_system::executable_directory();
-            std::string dir = parent + "/resources";
-            if (file_system::is_directory(dir))
-                return dir;
-            else {
-                // For macOS, if reached here, we may need to move "up" three times, because
-                // macOS puts the executable file in an application bundle, e.g.,
-                // "PolyFit.app/Contents/MacOS/PolyFit". Some IDEs may also put the 'exe' in
-                // Debug/Release subfolder, so we may try four times up at most.
-                parent = file_system::parent_directory(parent);
-                std::string dir = parent + "/resources";
-                if (file_system::is_directory(dir))
-                    return dir;
-                else {
-                    for (int i = 0; i < 4; ++i) {
-                        parent = file_system::parent_directory(parent);
-                        std::string dir = parent + "/resources";
-                        if (file_system::is_directory(dir))
-                            return dir;
-                    }
+            // macOS puts the executable in "PolyFit.app/Contents/MacOS/PolyFit". An IDE may
+            // also put it in a Debug or Release subfolder, so look six levels up at most.
+            for (int level = 0; level < 6; ++level) {
+                if (level > 0)
+                    parent = file_system::parent_directory(parent);
+                for (const std::string& name : names) {
+                    const std::string dir = parent + name;
+                    if (file_system::is_directory(dir))
+                        return dir;
                 }
-                // if still could not find it, return the current working directory
-                return file_system::current_working_directory();
             }
+            // if still could not find it, return the current working directory
+            return file_system::current_working_directory();
 		}
 
     } // namespace setting {

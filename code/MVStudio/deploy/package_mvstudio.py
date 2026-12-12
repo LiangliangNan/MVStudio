@@ -139,22 +139,10 @@ def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
         return result
 
     def codesign(path: Path) -> None:
-        """Ad-hoc sign one Mach-O file.
-
-        codesign treats the executable of an .app bundle as the bundle itself, so signing
-        it in place seals the bundle around its files. Signing an identical copy outside
-        the bundle signs the same bytes without sealing anything.
-        """
-        with tempfile.TemporaryDirectory(prefix="mvstudio-codesign-") as tmp:
-            target = path
-            if path == exe:
-                target = Path(tmp) / path.name
-                shutil.copy2(path, target)
-            res = run(["codesign", "--force", "--sign", "-", str(target)], check=False)
-            if res.returncode != 0:
-                raise SystemExit(f"failed to ad-hoc sign {path.name}: {res.stderr.strip()}")
-            if target != path:
-                shutil.copy2(target, path)
+        """Ad-hoc sign one Mach-O file, or a whole .app bundle."""
+        res = run(["codesign", "--force", "--sign", "-", str(path)], check=False)
+        if res.returncode != 0:
+            raise SystemExit(f"failed to ad-hoc sign {path.name}: {res.stderr.strip()}")
 
     bundled: dict[str, Path] = {}
     queue: list[Path] = [exe]
@@ -190,7 +178,16 @@ def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
             install_name_tool("-add_rpath", rpath, str(target))
     for lib in bundled.values():
         codesign(lib)
-    codesign(exe)
+
+    # The bundle is signed last, so its seal covers the executable, the libraries and the
+    # files of Contents/Resources. A signature on the executable alone leaves the bundle
+    # without a seal, and macOS then calls the downloaded package damaged.
+    app = exe.parent.parent.parent
+    codesign(app)
+
+    res = run(["codesign", "--verify", "--deep", "--strict", str(app)], check=False)
+    if res.returncode != 0:
+        raise SystemExit(f"the signature of {app.name} is not valid: {res.stderr.strip()}")
 
     report(bundled, "the rest are system frameworks")
 
@@ -288,6 +285,15 @@ def stage(args: argparse.Namespace) -> Path:
         # The app writes a log next to itself; a release must not carry the build log.
         for log in output.rglob("*.log"):
             log.unlink()
+        # The icons and the shaders sit next to the executable in the build tree. A signed
+        # bundle keeps its files in Contents/Resources instead: codesign treats every other
+        # file in Contents/MacOS as code that needs a signature of its own, and macOS
+        # rejects a bundle that breaks this rule.
+        contents_resources = output / "Contents" / "Resources"
+        contents_resources.mkdir(exist_ok=True)
+        for item in (exe_dst.parent / "resources").iterdir():
+            shutil.move(str(item), str(contents_resources / item.name))
+        (exe_dst.parent / "resources").rmdir()
         macos_bundle(exe_dst, lib_dir, lib_dirs)
         if args.dmg:
             create_dmg(output, output.with_suffix(".dmg"))
