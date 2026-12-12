@@ -354,6 +354,22 @@ namespace sfm {
 			image_data_[img].camera.Finalize();
 		}
 
+		// The parameters of each camera that the reconstruction placed: the focal length, the
+		// two radial distortion terms, the rotation (world to camera, row-major) and the
+		// translation (q = R * p + t). The line goes to the file of the log, not to the panel,
+		// like the other details of this code.
+		for (int i = 0; i < curr_num_cameras; i++) {
+			const camera_params_t& cam = cameras[i];
+			LOG(FILE) << "camera " << file_system::simple_name(image_data_[added_order[i]].image_file)
+				<< ": f = " << cam.f
+				<< ", k1 = " << cam.k[0] << ", k2 = " << cam.k[1]
+				<< ", R = [" << cam.R[0] << " " << cam.R[1] << " " << cam.R[2] << "; "
+				<< cam.R[3] << " " << cam.R[4] << " " << cam.R[5] << "; "
+				<< cam.R[6] << " " << cam.R[7] << " " << cam.R[8] << "]"
+				<< ", t = (" << cam.t[0] << ", " << cam.t[1] << ", " << cam.t[2] << ")"
+				<< std::endl;
+		}
+
 		/* Points */
 		for (int i = 0; i < curr_num_pts; i++) {
 			/* Check if the point is visible in any view */

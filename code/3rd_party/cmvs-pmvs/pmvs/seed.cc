@@ -202,7 +202,8 @@ void Cseed::initialMatch(const int index, const int id) {
       }
     }
   }
-  cerr << '(' << index << ',' << totalcount << ')' << flush;
+  // A line for each seed: one line keeps the pairs of the next seed apart.
+  cerr << '(' << index << ',' << totalcount << ')' << endl;
 }
 
 void Cseed::collectCells(const int index0, const int index1,

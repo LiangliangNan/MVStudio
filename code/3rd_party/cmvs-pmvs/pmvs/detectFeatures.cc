@@ -58,7 +58,7 @@ void CdetectFeatures::runThread(void) {
       break;
     
     const int image = m_ppss->m_images[index];
-    cerr << image << ' ' << flush;
+    // No message here: the threads would write it into the same line.
 
     //?????????????  May need file lock, because targetting images
     //should not overlap among multiple processors.    

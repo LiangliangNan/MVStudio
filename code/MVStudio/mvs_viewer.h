@@ -13,10 +13,12 @@
 #ifndef MVS_VIEWER_H
 #define MVS_VIEWER_H
 
+#include <cstdio>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <easy3d/core/types.h>
@@ -39,12 +41,20 @@ namespace easy3d {
 // The constructor opens the file, takes the place of the buffers of std::cout and
 // std::cerr, and sends each line to the file and to text_. The destructor puts the
 // old buffers back, so the capture stops.
+//
+// The two areas have different jobs:
+//  - the panel (text_) shows the result of each step and of each action of the user;
+//  - the file also gets the long text that the SfM and PMVS code writes with printf.
+// The console of the program keeps that text too, so a run in a terminal reads the same.
 class MvsLog {
 public:
-    /** @brief Opens the log file and starts the capture of std::cout and std::cerr. */
+    /**
+     * @brief Opens the log file, captures std::cout and std::cerr, and sends the output of
+     *      printf to the file only.
+     */
     explicit MvsLog(const std::string& file_name);
 
-    /** @brief Stops the capture and puts back the buffers of std::cout and std::cerr. */
+    /** @brief Stops the capture and puts back the streams of the program. */
     ~MvsLog();
 
     MvsLog(const MvsLog&) = delete;
@@ -62,12 +72,35 @@ public:
     }
 
 private:
+    /**
+     * @brief Sends the C streams (file descriptors 1 and 2) to a pipe.
+     * @details printf writes to these streams, not to std::cout. This works on Linux, macOS
+     *      and Windows, so the file of the log gets the text of the SfM and PMVS code on all
+     *      three systems. A thread reads the pipe.
+     */
+    void start_console_capture();
+
+    /** @brief Reads the pipe of the C streams until the pipe is closed. */
+    void read_console();
+
+    /**
+     * @brief Adds the bytes that printf writes to the log file.
+     * @details Complete lines go to the file with a level; the rest waits in console_line_.
+     *      These lines do not go to the panel, because the panel keeps the result of a step.
+     */
+    void append_console_text(const char* bytes, int size);
+
     std::ofstream file_;                 // the log file, written line by line
     std::string text_;                   // all lines, as the log panel shows them
     bool scroll_to_bottom_ = false;      // set when the panel must scroll to the last line
     easy3d::LogCapture capture_;         // replaces the stream buffers while the object lives
     std::streambuf* old_cout_;           // the buffer of std::cout before the capture
     std::streambuf* old_cerr_;           // the buffer of std::cerr before the capture
+    std::string console_line_;           // the end of a console line that is not complete yet
+    int console_pipe_[2] = {-1, -1};     // the pipe that gets the text of printf
+    int saved_stdout_ = -1;              // the stream of printf before the capture
+    int saved_stderr_ = -1;              // the stream of fprintf(stderr, ...) before the capture
+    std::thread console_reader_;         // reads console_pipe_ while the log lives
 };
 
 

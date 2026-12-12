@@ -41,8 +41,19 @@
 
 namespace easy3d {
 
+    /**
+     * @brief The lock of the log.
+     * @details The messages come from the threads of PMVS, and some of them are written to the
+     *      log file by another path (the console output). All of them use this lock.
+     */
+    inline std::mutex& log_mutex() {
+        static std::mutex mtx;
+        return mtx;
+    }
+
     enum LogSeverity {
         LOG_DETAIL,     // per image, per pair, per iteration: off unless asked for
+        LOG_FILE,       // goes to the file of the log only, never to the panel
         LOG_INFO,
         LOG_WARNING,
         LOG_ERROR
@@ -69,13 +80,15 @@ namespace easy3d {
             if (severity_ == LOG_DETAIL && !detail_log())
                 return;
 
-            const char* tag = "[info]  ";
+                        const char* tag = "[info]  ";
             if (severity_ == LOG_ERROR)
                 tag = "[error] ";
             else if (severity_ == LOG_WARNING)
                 tag = "[warning] ";
             else if (severity_ == LOG_DETAIL)
                 tag = "[detail] ";
+            else if (severity_ == LOG_FILE)
+                tag = "[file]  ";
 
             // The caller often ends the message with std::endl; that newline is dropped here,
             // because the message gets exactly one at its end.
@@ -167,10 +180,7 @@ namespace easy3d {
         }
 
         // PMVS writes its log from several threads, so guard the shared text, file and line.
-        static std::mutex& mutex() {
-            static std::mutex mtx;
-            return mtx;
-        }
+        static std::mutex& mutex() { return log_mutex(); }
 
         void flush_line() {
             if (line_.empty())
@@ -190,16 +200,29 @@ namespace easy3d {
             if (text.empty())
                 return;
 
-            // A line without a level, for example a message of the SfM or the PMVS code, is
-            // an information line.
-            std::string line;
-            if (has_level_tag(text))
-                line = text;
-            else
-                line = "[info]  " + text;
+                        // Two kinds of line go to the file only: a line without a level, which comes from
+            // the library code, and a line of LOG(FILE). The panel keeps the result of each
+            // step and the messages of the application.
+            std::string body = text;
+            bool file_only = false;
+            if (body.compare(0, 6, "[file]") == 0) {
+                body = body.substr(6);
+                while (!body.empty() && body.front() == ' ')
+                    body.erase(0, 1);
+                file_only = true;
+            }
+            else if (!has_level_tag(body)) {
+                file_only = true;
+            }
+
+            if (file_only) {
+                std::lock_guard<std::mutex> lock(mutex());
+                log_file_ << "[info]  " << body << '\n' << std::flush;
+                return;
+            }
 
             std::lock_guard<std::mutex> lock(mutex());
-            append_log(text_, log_file_, line + "\n");
+            append_log(text_, log_file_, text + "\n");
             scroll_ = true;
             if (on_message_)
                 on_message_();

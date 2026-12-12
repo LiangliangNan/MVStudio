@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <string>
 #include "harris.h"
 
 using namespace PMVS3;
@@ -166,7 +167,7 @@ void Charris::run(const std::vector<unsigned char>& image,
 		  const int gspeedup, const float sigma,
 		  std::multiset<Cpoint> & result) {
 
-  cerr << "Harris running ..." << flush;
+  // No message here: the threads would write it into the same line.
   m_width = width;       m_height = height;
   m_sigmaD = sigma;      m_sigmaI = sigma;
   init(image, mask, edge);
@@ -219,5 +220,6 @@ void Charris::run(const std::vector<unsigned char>& image,
       }
     }
 
-  cerr << (int)result.size() << " harris done" << endl;
+  // One write, so the line of one thread cannot be mixed with the line of another.
+  cerr << to_string((int)result.size()) + " harris done" << endl;
 }

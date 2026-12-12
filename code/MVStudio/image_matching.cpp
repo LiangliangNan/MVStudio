@@ -182,7 +182,8 @@ void ImageMatching::extract_key_points() {
 			<< " h: " << image_height << " f: " << focal_length_in_pixels << std::endl;
 
 		int num = sift->GetFeatureNum();	// get feature count
-		LOG(DETAIL) << file_system::simple_name(name) << ": " << num << " key points" << std::endl;
+		// The number of key points of each image goes to the file of the log, not to the panel.
+		LOG(FILE) << file_system::simple_name(name) << ": " << num << " key points" << std::endl;
   
 		// Read the keys back from the GPU: faster than reading the .key file again.
 		std::vector<SiftGPU::SiftKeypoint> keys;

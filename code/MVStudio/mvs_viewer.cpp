@@ -13,6 +13,14 @@
 #include <iostream>
 #include <vector>
 
+// The functions of the file descriptors: the capture of printf uses them.
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
@@ -78,6 +86,31 @@ namespace {
 // viewer prints while it is built also reach the panel.
 // The file keeps the runs of the earlier starts; each run begins with a line that holds the
 // date and the time.
+namespace {
+
+// The functions of the file descriptors. Windows spells them with an underscore; the other
+// systems have them in unistd.h.
+#if defined(_WIN32)
+int dup_fd(int fd) { return _dup(fd); }
+int dup_to(int fd, int target) { return _dup2(fd, target); }
+int read_fd(int fd, char* data, int size) { return _read(fd, data, size); }
+int write_fd(int fd, const char* data, int size) { return _write(fd, data, size); }
+void close_fd(int fd) { if (fd >= 0) _close(fd); }
+#else
+int dup_fd(int fd) { return ::dup(fd); }
+int dup_to(int fd, int target) { return ::dup2(fd, target); }
+int read_fd(int fd, char* data, int size) {
+    return static_cast<int>(::read(fd, data, static_cast<std::size_t>(size)));
+}
+int write_fd(int fd, const char* data, int size) {
+    return static_cast<int>(::write(fd, data, static_cast<std::size_t>(size)));
+}
+void close_fd(int fd) { if (fd >= 0) ::close(fd); }
+#endif
+
+} // namespace
+
+
 MvsLog::MvsLog(const std::string& file_name)
     : file_(file_name, std::ios::out | std::ios::app)
     , capture_(text_, scroll_to_bottom_, file_)
@@ -87,12 +120,121 @@ MvsLog::MvsLog(const std::string& file_name)
     // A rule marks the start of this run, with the date and the time of the start. The file
     // keeps the runs of the earlier starts.
     easy3d::append_log(text_, file_,
-        "[info]  ===== MVStudio, " + easy3d::string::from_current_time() + " =====\n");
+        "[info] MVStudio, " + easy3d::string::from_current_time() + "\n");
+
+    // The SfM and PMVS code writes its long messages with printf, which does not use the
+    // streams that the capture took. The C streams go to a pipe, and a thread adds their
+    // lines to the file of the log.
+    start_console_capture();
 }
 
 
-// Puts the two standard streams back. The file closes by itself.
+// Adds a complete console line to the log file. The panel is not touched: it keeps the result
+// of the steps. The bytes of printf arrive in pieces, so the end of a line waits in
+// console_line_ until its newline comes.
+void MvsLog::append_console_text(const char* bytes, int size) {
+    if (!bytes || size <= 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(easy3d::log_mutex());
+    console_line_.append(bytes, static_cast<std::size_t>(size));
+
+    std::size_t start = 0;
+    std::size_t end = console_line_.find('\n', start);
+    while (end != std::string::npos) {
+        std::string line = console_line_.substr(start, end - start);
+        start = end + 1;
+
+        // The same cleaning as the lines of the panel. Windows may add a carriage return
+        // before the newline.
+        for (char& c : line) {
+            if (c == '\t')
+                c = ' ';
+        }
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\r'))
+            line.pop_back();
+
+        if (!line.empty())
+            file_ << "[info]  " << line << '\n' << std::flush;
+
+        end = console_line_.find('\n', start);
+    }
+    console_line_.erase(0, start);
+}
+
+
+// Sends the C streams to a pipe. The console keeps a copy, so it shows the same text as
+// before, and the reader thread adds each line to the file of the log.
+void MvsLog::start_console_capture() {
+    // A line of printf leaves at once, not when a buffer is full.
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
+    std::setvbuf(stderr, nullptr, _IOLBF, 4096);
+
+#if defined(_WIN32)
+    if (_pipe(console_pipe_, 65536, _O_BINARY) != 0)
+        return;
+#else
+    if (::pipe(console_pipe_) != 0)
+        return;
+#endif
+
+    saved_stdout_ = dup_fd(1);
+    saved_stderr_ = dup_fd(2);
+    dup_to(console_pipe_[1], 1);
+    dup_to(console_pipe_[1], 2);
+
+    console_reader_ = std::thread([this] { read_console(); });
+}
+
+
+// Reads the pipe until it is closed. Each piece goes to the console and to the log file.
+void MvsLog::read_console() {
+    char buffer[4096];
+    while (true) {
+        const int count = read_fd(console_pipe_[0], buffer, static_cast<int>(sizeof(buffer)));
+        if (count <= 0)
+            break;
+
+        if (saved_stdout_ >= 0)
+            write_fd(saved_stdout_, buffer, count);
+
+        append_console_text(buffer, count);
+    }
+}
+
+
+// Puts the standard streams back. The file closes by itself.
 MvsLog::~MvsLog() {
+    // The text that still waits in the C streams goes to the pipe. Then the pipe closes, and
+    // the reader thread ends after the last line.
+    std::fflush(stdout);
+    std::fflush(stderr);
+    if (saved_stdout_ >= 0)
+        dup_to(saved_stdout_, 1);
+    if (saved_stderr_ >= 0)
+        dup_to(saved_stderr_, 2);
+    close_fd(console_pipe_[1]);
+    console_pipe_[1] = -1;
+
+    if (console_reader_.joinable())
+        console_reader_.join();
+
+    close_fd(console_pipe_[0]);
+    console_pipe_[0] = -1;
+    close_fd(saved_stdout_);
+    close_fd(saved_stderr_);
+
+    // The last console line may not end with a newline.
+    {
+        std::lock_guard<std::mutex> lock(easy3d::log_mutex());
+        if (!console_line_.empty()) {
+            file_ << "[info]  " << console_line_ << '\n' << std::flush;
+            console_line_.clear();
+        }
+    }
+
     std::cout.rdbuf(old_cout_);
     std::cerr.rdbuf(old_cerr_);
 }

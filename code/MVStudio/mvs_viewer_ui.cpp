@@ -260,7 +260,13 @@ void MvsViewer::draw_log_panel() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(log_text().c_str());
     ImGui::PopTextWrapPos();
-    ImGui::SetScrollHereY(1.0f);
+
+    // A new line scrolls the view to it, so the panel shows the newest result. The flag is
+    // set by the log capture; a line that the file only gets does not set it.
+    if (scroll_to_bottom()) {
+        ImGui::SetScrollY(ImGui::GetScrollMaxY());
+        scroll_to_bottom() = false;
+    }
     ImGui::EndChild();
 }
 

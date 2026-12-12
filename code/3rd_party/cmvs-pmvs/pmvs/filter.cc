@@ -315,7 +315,7 @@ void Cfilter::filterExactThread(void) {
     if (m_fm.m_tnum <= image)
       break;
     
-    cerr << '*' << flush;
+    // No progress mark here: the threads would write it into the same line.
     
     const int& w = m_fm.m_pos.m_gwidths[image];
     const int& h = m_fm.m_pos.m_gheights[image];

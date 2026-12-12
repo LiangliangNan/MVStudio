@@ -1,69 +1,140 @@
 ##############################################################################
-# GitHub Actions Workflow to test building MVStudio on Windows, Ubuntu, and macOS.
+# GitHub Actions workflow to build MVStudio on Windows, Ubuntu and macOS, and
+# to package the application for each of the three platforms.
 #
 # Copyright (C) 2022 Liangliang Nan <liangliang.nan@gmail.com>
 #
-# Licensed under GNU LGPL.3, see LICENCE file
+# Licensed under GNU GPL.3, see LICENSE file
+#
+# The runner images are pinned, not 'latest': a package must run on machines
+# older than the runner that made it.
+#   - ubuntu-22.04: the binary needs the C library of that image (glibc 2.35).
+#     A newer runner would need a newer glibc, and the package would not start
+#     on Ubuntu 22.04 or Debian 12.
+#   - macos-26: one binary for Apple Silicon and Intel Macs (see
+#     CMAKE_OSX_ARCHITECTURES below). MVStudio needs macOS 15 or newer.
+#   - windows-2022: its tools make a program for Windows 10 and newer. The
+#     Visual C++ runtime is copied into the package.
 ##############################################################################
-name: Test Build MVStudio
+name: Build and Package MVStudio
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mvstudio-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: "Build on ${{ matrix.platform }} - ${{ matrix.build_type }}"
+    name: "${{ matrix.platform }} - ${{ matrix.build_type }}"
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-2022, ubuntu-latest, macos-latest]
+        platform: [windows-2022, ubuntu-22.04, macos-26]
         build_type: [Debug, Release]
     runs-on: ${{ matrix.platform }}
 
     steps:
-      # Checkout the code
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # Install dependencies for each platform. No Qt is needed: ImGui, Easy3D, GLFW and the
-      # other libraries are in the '3rd_party' folder.
+      # There is no Qt: the user interface is GLFW + ImGui and the data is Easy3D,
+      # both from code/3rd_party. Linux needs the OpenGL and X11 headers for GLFW,
+      # and patchelf and xvfb for the package and its test.
       - name: Install Dependencies (Ubuntu)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update || true
-          sudo apt-get install -y cmake build-essential libgl1-mesa-dev libglu1-mesa-dev \
-              mesa-common-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build build-essential patchelf \
+              libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+              libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+              xvfb xauth
 
       - name: Install Dependencies (macOS)
         if: runner.os == 'macOS'
-        run: |
-          brew update || true
-          brew install cmake
+        run: brew install ninja
 
-      # Configure the project
       - name: Configure (Linux)
         if: runner.os == 'Linux'
         run: |
-          cmake -S . -B build/${{ matrix.build_type }} -G "Unix Makefiles"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
 
+      # The runner is an Apple Silicon machine: without these architectures the
+      # package would not start on an Intel Mac.
       - name: Configure (macOS)
         if: runner.os == 'macOS'
         run: |
-          cmake -S . -B build/${{ matrix.build_type }} -G "Unix Makefiles"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
+      # Windows steps use bash, the shell of the runner, so one set of commands works.
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
         run: |
-          cmake -S . -B build/${{ matrix.build_type }} `
-                -G "Visual Studio 17 2022" `
-                -A x64
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      # Build the project
       - name: Build (Linux & macOS)
         if: runner.os != 'Windows'
-        run: cmake --build build/${{ matrix.build_type }}
+        run: cmake --build build --parallel 2
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel 2
+
+      # Package only the Release build. Each step sets PACKAGE_PATH for the upload.
+      - name: Package MVStudio (macOS)
+        if: runner.os == 'macOS' && matrix.build_type == 'Release'
         run: |
-          cmake --build build/${{ matrix.build_type }} --config ${{ matrix.build_type }} --parallel
+          python3 code/MVStudio/deploy/package_mvstudio.py \
+            --build-dir build --output dist/MVStudio-macos --dmg
+          echo "PACKAGE_PATH=dist/MVStudio-macos.dmg" >> "$GITHUB_ENV"
+
+      - name: Package MVStudio (Linux)
+        if: runner.os == 'Linux' && matrix.build_type == 'Release'
+        run: |
+          python3 code/MVStudio/deploy/package_mvstudio.py \
+            --build-dir build --output dist/MVStudio-linux
+          echo "PACKAGE_PATH=dist/MVStudio-linux" >> "$GITHUB_ENV"
+
+      - name: Package MVStudio (Windows)
+        if: runner.os == 'Windows' && matrix.build_type == 'Release'
+        shell: bash
+        run: |
+          python code/MVStudio/deploy/package_mvstudio.py \
+            --build-dir build --config Release --output dist/MVStudio-windows
+          echo "PACKAGE_PATH=dist/MVStudio-windows" >> "$GITHUB_ENV"
+
+      # The package must run without the build tree. A missing library stops the
+      # loader at once with a status that is not 124; a package that starts keeps
+      # running until the timeout ends it.
+      - name: Smoke test the package (Linux)
+        if: runner.os == 'Linux' && matrix.build_type == 'Release'
+        run: |
+          set +e
+          timeout 20 xvfb-run -a -s '-screen 0 1280x1024x24' \
+            dist/MVStudio-linux/MVStudio > smoke.log 2>&1
+          status=$?
+          cat smoke.log
+          if [ "$status" -ne 124 ]; then
+            echo "the packaged MVStudio stopped with status $status"
+            exit 1
+          fi
+
+      - name: Upload MVStudio
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: MVStudio-${{ matrix.platform }}
+          path: ${{ env.PACKAGE_PATH }}
+          if-no-files-found: error
