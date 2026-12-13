@@ -6,7 +6,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "../cminpack/minpack.h"
 
 
 /* Fill a given matrix with an n x n identity matrix */
@@ -665,113 +664,6 @@ void matrix_polar_decomposition(int n, double *A, double *Q, double *S)
 	free(tmp);
 }
 
-/* Driver for the minpack function lmdif, which uses
-* Levenberg-Marquardt for non-linear least squares minimization */
-void lmdif_driver(void *fcn, int m, int n, double *xvec, double tol) {
-	int info;
-	int lwa = m * n + 5 * n + m;
-	int *iwa;
-	double *fvec, *wa;
-
-	if (n > m) {
-		printf("Error: lmdif called with n > m\n");
-		return;
-	}
-
-	iwa = (int *)malloc(sizeof(int) * n);
-	fvec = (double *)malloc(sizeof(double) * m);
-	wa = (double *)malloc(sizeof(double) * lwa);
-
-	lmdif1_(fcn, &m, &n, xvec, fvec, &tol, &info, iwa, wa, &lwa);
-
-	free(iwa);
-	free(fvec);
-	free(wa);
-}
-
-void lmdif_driver2(void *fcn, int m, int n, double *xvec, double tol) {
-	int info;
-	double *fvec;
-	double gtol = 0, epsfcn = 0;
-	int maxfev = 200 * (n + 1);
-	double *diag;
-	int mode = 1;
-	double factor = 100;
-	int nprint = 1;
-	int nfev;
-	double *fjac;
-	int ldfjac = m;
-	int *ipvt;
-	double *qtf;
-	double *wa1, *wa2, *wa3, *wa4;
-
-	if (n > m) {
-		printf("Error: lmdif called with n > m\n");
-		return;
-	}
-
-	fvec = (double *)malloc(sizeof(double) * m);
-	diag = (double *)malloc(sizeof(double) * n);
-	fjac = (double *)malloc(sizeof(double) * m * n);
-	ipvt = (int *)malloc(sizeof(int) * n);
-	qtf = (double *)malloc(sizeof(double) * n);
-	wa1 = (double *)malloc(sizeof(double) * n);
-	wa2 = (double *)malloc(sizeof(double) * n);
-	wa3 = (double *)malloc(sizeof(double) * n);
-	wa4 = (double *)malloc(sizeof(double) * m);
-
-	//#ifdef WIN32
-	//    LMDIF(fcn, &m, &n, xvec, fvec, &tol, &tol, &gtol, &maxfev, 
-	//           &epsfcn, diag, &mode, &factor, &nprint, &info, &nfev, 
-	//           fjac, &ldfjac, ipvt, qtf, wa1, wa2, wa3, wa4);
-	//#else
-	lmdif_(fcn, &m, &n, xvec, fvec, &tol, &tol, &gtol, &maxfev,
-		&epsfcn, diag, &mode, &factor, &nprint, &info, &nfev,
-		fjac, &ldfjac, ipvt, qtf, wa1, wa2, wa3, wa4);
-	//#endif
-
-#if 0
-	switch (info) {
-	case 0:
-		printf("Improper input parameters\n");
-		break;
-	case 1:
-		printf("Sum of squares tolerance reached\n");
-		break;
-	case 2:
-		printf("x is within tolerance\n");
-		break;
-	case 3:
-		printf("Sum of squares and x are within tolerance\n");
-		break;
-	case 4:
-		printf("fvec orthogonal\n");
-		break;
-	case 5:
-		printf("max function calls made\n");
-		break;
-	case 6:
-		printf("tolerance is too small (squares)\n");
-		break;
-	case 7:
-		printf("tolerance is too small (x)\n");
-		break;
-	default:
-		printf("???\n");
-	}
-#endif 
-
-	/* Clean up */
-	free(fvec);
-	free(diag);
-	free(fjac);
-	free(ipvt);
-	free(qtf);
-	free(wa1);
-	free(wa2);
-	free(wa3);
-	free(wa4);
-}
 
 // /* Driver for the lapack function dgelss, which finds x to minimize
 // * norm(b - A * x) */

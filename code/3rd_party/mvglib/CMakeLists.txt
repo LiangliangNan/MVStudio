@@ -20,6 +20,7 @@ set(${TARGET_NAME}_SOURCES
         fmatrix.cpp
         homography.cpp
         horn.cpp
+        lm.cpp
         matrix_driver.c
         matrix_driver.cpp
         poly1.cpp
@@ -32,8 +33,9 @@ set(${TARGET_NAME}_SOURCES
 
 add_library(${TARGET_NAME} STATIC ${${TARGET_NAME}_SOURCES} ${${TARGET_NAME}_HEADERS})
 
-# The headers use the geometry types of Easy3D, and 'matrix_driver.c' uses cminpack.
-target_link_libraries(${TARGET_NAME} PUBLIC 3rd_easy3d 3rd_cminpack)
+# The headers use the geometry types of Easy3D. 'lm.cpp' runs the Levenberg-Marquardt
+# problems of this folder with Ceres Solver.
+target_link_libraries(${TARGET_NAME} PUBLIC 3rd_easy3d ceres)
 target_include_directories(${TARGET_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_include_directories(${TARGET_NAME} PRIVATE ${MVSTUDIO_THIRD_PARTY}/eigen)
 

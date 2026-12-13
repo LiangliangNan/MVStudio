@@ -5,8 +5,9 @@ if (APPLE)
     message(STATUS "Minimum OS X deployment version: ${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif ()
 
-# Easy3D and the other libraries of this project use C++14.
-set(CMAKE_CXX_STANDARD 14)
+# The project uses C++17. Ceres Solver needs it, and Easy3D and the other libraries build
+# with it too.
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # MSVC warns about the C functions that it calls unsafe, for example getenv(). The calls of

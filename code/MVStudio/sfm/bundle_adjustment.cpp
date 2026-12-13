@@ -3,14 +3,13 @@
  *
  * The file has two parts.
  *
- * Part 1 (this block): the wrapper of the SBA library. It packs the cameras and
- *   the 3D points into one parameter vector, hands the reprojection routine to
- *   sba_motstr_levmar() and copies the refined values back. It also holds the
- *   projection routines that SBA calls.
+ * Part 1 (this block): the Ceres Solver problems. One problem refines all cameras and
+ *   all 3D points (bundle_adjustment()), and one small dense problem refines a single
+ *   camera with fixed points (camera_refine()). The projection model, its derivatives
+ *   (Ceres computes them from the templated code) and the constraints are here too.
  *
- * Part 2 (after the second group of includes): the per-camera refinement with
- *   cminpack (lmdif), the camera initialisation, the projection-matrix search for
- *   a new camera, and the two-view triangulation of a point.
+ * Part 2 (after the second group of includes): the camera initialisation, the
+ *   projection-matrix search for a new camera, and the two-view triangulation of a point.
  *
  * Conventions used everywhere in this file:
  *  - A camera rotates the world by R and translates by t, so a point b gives
@@ -25,18 +24,18 @@
  *    y axis points up.
  */
 
+#include <cmath>
 #include <cstring>
 #include "bundle_adjustment.h"
 #include <algorithm>
+#include <ceres/ceres.h>
 #include "../../3rd_party/mvglib/matrix_driver.h"
-#include "../../3rd_party/sba/sba.h"
 
 
-
-/* Scale the focal length and the distortion before SBA sees them. SBA works
- * better when every parameter is close to 1, so the focal length is divided by
- * 1000 (f_scale) and the distortion is multiplied by 5 (k_scale). The scales are
- * undone after the solve. */
+/* Scale the focal length and the distortion before the solver sees them. The
+ * solver works better when every parameter is close to 1, so the focal length is
+ * divided by 1000 (f_scale) and the distortion is multiplied by 5 (k_scale). The
+ * scales are undone after the solve. */
 #define TEST_FOCAL
 
 /* Number of standard deviations used by the outlier test of a camera. */
@@ -53,325 +52,268 @@
 namespace sfm {
 
 
-	/* The context that SBA passes back to the projection routine. All pointers
-	 * point into the arrays of bundle_adjustment(). */
-	typedef struct {
-		int num_cameras;               /* Number of cameras */
-		int num_points;                /* Number of points */
-		int num_params_per_camera;     /* Number of parameters for each camera */
-
-		int est_focal_length;          /* Should the focal length be estimated? */
-		int const_focal_length;        /* Is the focal length constant for all
-							 * cameras? */
-		int explicit_camera_centers;   /* Are the camera centers explicit? */
-		int estimate_distortion;       /* Apply undistortion? */
-
-		camera_params_t global_params;
-		camera_params_t *init_params;  /* Initial camera parameters */
-
-		easy3d::dvec3 *points;
-	} sfm_global_t;
+	/* The settings of the projection model. Every Ceres cost term holds a copy of
+	 * these values, so one problem can mix cameras with and without a free focal
+	 * length. */
+	struct projection_options_t {
+		int est_focal_length;          /* Is the focal length a free parameter? */
+		int explicit_camera_centers;   /* Is t the camera center? */
+		int estimate_distortion;       /* Are k0 and k1 free parameters? */
+		double f_scale;                /* Scale of the focal length in the vector. */
+		double k_scale;                /* Scale of the distortion in the vector. */
+	};
 
 
 
-
-	/* State shared with the residual routine of cminpack. cminpack has no user
-	 * pointer in the interface we use, so the data lives in these file globals.
-	 * Only one camera is refined at a time, so this is safe. */
-	static int global_num_points = 0;
-	static sfm_global_t *global_params = NULL;
-	static easy3d::dvec3 *global_points = NULL;
-	static easy3d::dvec2 *global_projections = NULL;
-	static int global_constrain_focal = 0;
-	static double global_init_focal = 0.0;
-	static double global_constrain_focal_weight = 0.0;
-	static double global_constrain_rd_weight = 0.0;
-	static int global_round = 0;
-
-
-
-	/* Reprojection routine for the iterative refinement of a single camera
-	 * (camera_refine below), not for SBA. j is 0, i is the point index, x is the
-	 * 7 or 9 camera parameters, bi the 3D point and xij the image point.
+	/* Rotate R by the small rotation w, with the Rodrigues formula. This is the
+	 * templated form of rot_update(), so Ceres can differentiate it.
 	 *
-	 * The parameter vector x is: [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ].
-	 * t is the camera center, w the rotation correction (axis * angle) applied to
-	 * the rotation of the camera, f the focal length and k the radial distortion. */
-	static void sfm_project_point(int j, int i, double *aj, double *bi,
-		double *xij, void *adata)
-	{
-		sfm_global_t *globs = (sfm_global_t *)adata;
+	 * w is the rotation vector (axis times angle, in radians). The result is
+	 * Rnew = (I + sin(t) * N + (1 - cos(t)) * N * N) * R, where N is the skew
+	 * matrix of the unit axis. A zero w copies R. */
+	template <typename T>
+	static void rot_update_t(const double *R, const T *w, T *Rnew) {
+		using std::sqrt;
+		using std::sin;
+		using std::cos;
 
-		double K[9] =
-		{ 1.0, 0.0, 0.0,
-		0.0, 1.0, 0.0,
-		0.0, 0.0, 1.0 };
-
-		double *w, *dt;
-
-		/* Compute intrinsics */
-		if (!globs->est_focal_length) {
-			K[0] = K[4] = globs->init_params[j].f; // globs->global_params.f;
-		}
-		else if (globs->const_focal_length) {
-			printf("Error: case of constant focal length "
-				"has not been implemented.\n");
-			K[0] = K[4] = globs->global_params.f;
-		}
-		else {
-			K[0] = K[4] = aj[6];
+		const T theta = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+		if (theta == T(0.0)) {
+			for (int i = 0; i < 9; ++i)
+				Rnew[i] = T(R[i]);
+			return;
 		}
 
-		/* Split the parameter vector: translation (camera center), rotation
-		 * correction and, after them, the focal length and the distortion. */
-		dt = aj + 0;
-		w = aj + 3;
+		const T n[3] = { w[0] / theta, w[1] / theta, w[2] / theta };
 
-#ifdef COLIN_HACK
-		w[0] = w[1] = w[2] = 0.0;
-		dt[2] = 0.0;
-#endif
+		/* Skew matrix of the unit axis. */
+		const T nx[9] = { T(0), -n[2], n[1],
+			n[2], T(0), -n[0],
+			-n[1], n[0], T(0) };
 
-		if (globs->estimate_distortion == 0) {
-			/* Pinhole camera: only the rotation changes. */
-			sfm_project(globs->init_params + j, K, w, dt, bi, xij,
-				globs->explicit_camera_centers);
-		}
-		else {
-			/* Strong lens: rotate first, then add the radial distortion. */
-			double Rnew[9];
-			rot_update(globs->init_params->R, w, Rnew);
-			sfm_project_rd(globs->init_params + j, K, aj + 7,
-				Rnew, dt, bi, xij, 1, globs->explicit_camera_centers);
-		}
+		/* N * N */
+		T nxsq[9];
+		for (int r = 0; r < 3; ++r)
+			for (int c = 0; c < 3; ++c)
+				nxsq[r * 3 + c] = nx[r * 3 + 0] * nx[0 * 3 + c] +
+					nx[r * 3 + 1] * nx[1 * 3 + c] +
+					nx[r * 3 + 2] * nx[2 * 3 + c];
+
+		const T sinth = sin(theta);
+		const T costh = cos(theta);
+
+		/* Small rotation dR. */
+		T dR[9];
+		for (int r = 0; r < 3; ++r)
+			for (int c = 0; c < 3; ++c)
+				dR[r * 3 + c] = (r == c ? T(1) : T(0)) +
+					sinth * nx[r * 3 + c] + (T(1) - costh) * nxsq[r * 3 + c];
+
+		/* Rnew = dR * R */
+		for (int r = 0; r < 3; ++r)
+			for (int c = 0; c < 3; ++c)
+				Rnew[r * 3 + c] = dR[r * 3 + 0] * T(R[0 * 3 + c]) +
+					dR[r * 3 + 1] * T(R[1 * 3 + c]) +
+					dR[r * 3 + 2] * T(R[2 * 3 + c]);
 	}
 
 
-	/* Residual routine for lmdif: refine the pose, the focal length and the
-	 * distortion of one camera with the 3D points fixed.
+	/* Project one point with one camera. This is the templated form of
+	 * sfm_project_rd(), so Ceres can differentiate it.
 	 *
-	 * fvec holds two residuals (dx, dy) per point, then the constraint residuals:
-	 * one for the focal length and, when the distortion is estimated, one for each
-	 * distortion coefficient. The constraint residuals are zero when the value
-	 * equals its target, so they simply pull the value back to that target.
-	 *
-	 * cminpack calls this with iflag == 0 at the start of each iteration, which is
-	 * where the running sums are reset. */
-	void camera_refine_residual(const int *m, const int *n,
-		double *x, double *fvec, int *iflag)
+	 * camera  the initial camera (R, t, f, the known intrinsics and the scales)
+	 * cam     the camera parameters of the problem:
+	 *         [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ], with f only when the focal
+	 *         length is free and k only when the distortion is estimated
+	 * pt      the 3D point
+	 * opt     which parameters are free
+	 * p       output: the image point in pixels, origin at the image center */
+	template <typename T>
+	static void project_point_t(const camera_params_t &camera, const T *cam,
+		const T *pt, const projection_options_t &opt, T *p)
 	{
-		int i;
-		double error = 0.0, error2 = 0.0;
+		/* Rotation R * (b - t), or R * b + t when t is the world-to-camera shift. */
+		T Rnew[9];
+		rot_update_t(camera.R, cam + 3, Rnew);
 
-		for (i = 0; i < global_num_points; i++) {
-			double pt[3] = { 
-				global_points[i].x,
-				global_points[i].y,
-				global_points[i].z };
-
-			double proj[2], dx, dy;
-
-			sfm_project_point(0, i, x, pt, proj, (void *)global_params);
-
-			dx = global_projections[i].x - proj[0];
-			dy = global_projections[i].y - proj[1];
-
-			fvec[2 * i + 0] = dx;
-			fvec[2 * i + 1] = dy;
-
-			if (*iflag == 0) {
-				error += dx * dx + dy * dy;
-				error2 += sqrt(dx * dx + dy * dy);
-			}
+		T b_cam[3];
+		if (!opt.explicit_camera_centers) {
+			for (int r = 0; r < 3; ++r)
+				b_cam[r] = Rnew[r * 3 + 0] * pt[0] + Rnew[r * 3 + 1] * pt[1] +
+					Rnew[r * 3 + 2] * pt[2] + cam[r];
+		}
+		else {
+			const T b2[3] = { pt[0] - cam[0], pt[1] - cam[1], pt[2] - cam[2] };
+			for (int r = 0; r < 3; ++r)
+				b_cam[r] = Rnew[r * 3 + 0] * b2[0] + Rnew[r * 3 + 1] * b2[1] +
+					Rnew[r * 3 + 2] * b2[2];
 		}
 
-		/* Soft constraint on the focal length: the residual grows with the
-		 * distance from the initial focal length. The weight is scaled by the number
-		 * of points, so the constraint keeps the same strength relative to the data
-		 * when the number of points changes. */
-		if (global_constrain_focal == 1) {
-			double focal_diff = global_init_focal - x[6];
-			fvec[2 * global_num_points] =
-				global_constrain_focal_weight * focal_diff;
+		T x, y;
+		if (!camera.known_intrinsics) {
+			const T f = opt.est_focal_length ? cam[6] / T(opt.f_scale) : T(camera.f);
 
-			if (global_params->estimate_distortion) {
-				fvec[2 * global_num_points + 1] =
-					-global_constrain_rd_weight * x[7];
-				fvec[2 * global_num_points + 2] =
-					-global_constrain_rd_weight * x[8];
-			}
-		}
-		else if (global_params->estimate_distortion) {
-			fvec[2 * global_num_points + 0] =
-				-global_constrain_rd_weight * x[7];
-			fvec[2 * global_num_points + 1] =
-				-global_constrain_rd_weight * x[8];
-		}
+			x = -b_cam[0] * f / b_cam[2];
+			y = -b_cam[1] * f / b_cam[2];
 
-		if (*iflag == 0) {
-			if (global_params->estimate_distortion) {
-				// 			printf("  Round[%d]: RMS error = %0.8f [%0.8f], "
-				// 				"f = %0.3f; %0.3e %0.3e\n",
-				// 				global_round, sqrt(error / global_num_points),
-				// 				error2 / global_num_points, x[6], x[7], x[8]);
-			}
-			else {
-				if (global_params->est_focal_length) {
-					// 				printf("  Round[%d]: RMS error = %0.8f [%0.8f], f = %0.3f\n",
-					// 					global_round, sqrt(error / global_num_points),
-					// 					error2 / global_num_points, x[6]);
-				}
-				else {
-					// 				printf("  Round[%d]: RMS error = %0.8f [%0.8f]\n",
-					// 					global_round, sqrt(error / global_num_points),
-					// 					error2 / global_num_points);
-				}
-			}
-
-			if (global_constrain_focal == 1) {
-				printf("  Round[%d]: df = %0.3f\n",
-					global_round, global_init_focal - x[6]);
-			}
-
-			global_round++;
-		}
-	}
-
-
-	/* Refine the pose of a single camera, and optionally its focal length and its
-	 * radial distortion, with cminpack. The 3D points do not move.
-	 *
-	 * num_points   number of 2D-3D pairs
-	 * points       the 3D points
-	 * projs        the measured image points, in pixels, y up
-	 * params       the camera; it is updated in place
-	 * adjust_focal when non-zero, the focal length is a free parameter
-	 * estimate_distortion when non-zero, k0 and k1 are free parameters
-	 *
-	 * The solver starts from the current values. The constraints of the camera
-	 * (params->constrained, params->constraints, params->weights) are turned into
-	 * extra residuals of the least-squares problem. */
-	void camera_refine(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		camera_params_t *params, int adjust_focal,
-		int estimate_distortion)
-	{
-		if (adjust_focal) {
-			/* 7 parameters, or 9 when the distortion is estimated:
-			 * [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ]. The rotation correction w starts
-			 * at zero, because the current rotation is the starting point. */
-			int num_camera_params = 7;
-			double x[9] = { params->t[0], params->t[1], params->t[2],
-				0.0, 0.0, 0.0, params->f, params->k[0], params->k[1] };
-			double Rnew[9];
-
-			sfm_global_t globs;
-			int focal_constraint = 0;
-
-			if (estimate_distortion)
-				num_camera_params += 2;
-
-			globs.num_cameras = 1;
-			globs.num_points = num_points;
-			globs.est_focal_length = 1;
-			globs.const_focal_length = 0;
-			globs.explicit_camera_centers = 1;
-			globs.global_params.f = params->f;
-			globs.init_params = params;
-			globs.estimate_distortion = estimate_distortion;
-
-			global_num_points = num_points;
-			global_params = &globs;
-			global_points = points;
-			global_projections = projs;
-			global_round = 0;
-
-			/* Turn the focal constraint of the camera into a residual. The weight
-			 * is multiplied by the number of points, so it stays comparable to the
-			 * sum of the point residuals. */
-			if (params->constrained[6]) {
-				printf("[camera_refine] Constraining focal length to %0.3f "
-					"(weight: %0.3f)\n",
-					params->constraints[6],
-					num_points * params->weights[6]);
-				focal_constraint = 1;
-				global_init_focal = params->constraints[6];
-				global_constrain_focal = 1;
-				global_constrain_focal_weight =
-					1.0e0 /*1.0e1*/ * num_points * params->weights[6];
-			}
-			else {
-				focal_constraint = 0;
-				global_init_focal = 0.0;
-				global_constrain_focal = 0;
-				global_constrain_focal_weight = 0.0;
-			}
-
-			if (estimate_distortion) {
-				/* Weak pull of k0 and k1 towards zero, so they cannot run away
-				 * when the images do not need much distortion. */
-				global_constrain_rd_weight = 0.05 * num_points;
-				// 1.0e-1 * num_points;
-			}
-
-			/* Number of residuals: two per point, plus the focal constraint, plus
-			 * two distortion constraints. lmdif stops when the relative change of
-			 * the cost falls below 1.0e-12. */
-			lmdif_driver2((void*)camera_refine_residual,
-				2 * num_points + focal_constraint +
-				2 * estimate_distortion,
-				num_camera_params, x, 1.0e-12);
-
-			/* Copy the result back: the translation is absolute, the rotation is
-			 * the old one with the correction applied, the focal length is the new
-			 * value. */
-			/* Copy out the parameters */
-			memcpy(params->t, x + 0, 3 * sizeof(double));
-			rot_update(params->R, x + 3, Rnew);
-			memcpy(params->R, Rnew, 9 * sizeof(double));
-			params->f = x[6];
-
-			if (estimate_distortion) {
-				params->k[0] = x[7];
-				params->k[1] = x[8];
+			if (opt.estimate_distortion) {
+				/* The radius is measured in units of 1 / f, so the coefficients do
+				 * not depend on the image size. */
+				const int ki = opt.est_focal_length ? 7 : 6;
+				const T k1 = cam[ki] / T(opt.k_scale);
+				const T k2 = cam[ki + 1] / T(opt.k_scale);
+				const T rsq = (x * x + y * y) / (f * f);
+				const T factor = T(1) + k1 * rsq + k2 * rsq * rsq;
+				x *= factor;
+				y *= factor;
 			}
 		}
 		else {
-			/* Fixed focal length: only the pose moves. The parameter vector is
-			 * [ t0 t1 t2 | w0 w1 w2 ]. */
-			double x[6] = { params->t[0], params->t[1], params->t[2],
-				0.0, 0.0, 0.0 };
-			double Rnew[9];
+			/* The intrinsics come from a calibration file, so they are constant and
+			 * the distortion terms of the problem are not used. */
+			const T x_n = -b_cam[0] / b_cam[2];
+			const T y_n = -b_cam[1] / b_cam[2];
+			const T rsq = x_n * x_n + y_n * y_n;
 
-			sfm_global_t globs;
+			const double *k = camera.k_known;
+			const T factor = T(1) + T(k[0]) * rsq + T(k[1]) * rsq * rsq +
+				T(k[4]) * rsq * rsq * rsq;
 
-			globs.num_cameras = 1;
-			globs.num_points = num_points;
-			globs.est_focal_length = 0;
-			globs.const_focal_length = 1;
-			globs.explicit_camera_centers = 1;
-			globs.global_params.f = params->f;
-			globs.init_params = params;
-			globs.estimate_distortion = estimate_distortion;
+			const T dx_x = T(2 * k[2]) * x_n * y_n + T(k[3]) * (rsq + T(2) * x_n * x_n);
+			const T dx_y = T(k[2]) * (rsq + T(2) * y_n * y_n) + T(2 * k[3]) * x_n * y_n;
 
-			global_num_points = num_points;
-			global_params = &globs;
-			global_points = points;
-			global_projections = projs;
-			global_round = 0;
+			const T x_d = x_n * factor + dx_x;
+			const T y_d = y_n * factor + dx_y;
 
-			global_init_focal = 0.0;
-			global_constrain_focal = 0;
-			global_constrain_focal_weight = 0.0;
-
-			lmdif_driver2((void*)camera_refine_residual, 2 * num_points, 6, x, 1.0e-12);
-
-			/* Copy out the parameters */
-			memcpy(params->t, x + 0, 3 * sizeof(double));
-			rot_update(params->R, x + 3, Rnew);
-			memcpy(params->R, Rnew, 9 * sizeof(double));
+			const double *K = camera.K_known;
+			x = T(K[0]) * x_d + T(K[1]) * y_d + T(K[2]);
+			y = T(K[4]) * y_d + T(K[5]);
 		}
+
+		p[0] = x;
+		p[1] = y;
 	}
 
+
+	/* One observation of the bundle adjustment: the predicted image point of a 3D
+	 * point in one camera, minus the measured point. */
+	template <int CNP>
+	struct ProjectionCost {
+		const camera_params_t *camera;   /* initial camera of this observation */
+		projection_options_t options;    /* which parameters are free */
+		double measured[2];              /* the observed image point */
+
+		template <typename T>
+		bool operator()(const T *const cam, const T *const pt, T *residual) const {
+			T p[2];
+			project_point_t(*camera, cam, pt, options, p);
+			residual[0] = p[0] - T(measured[0]);
+			residual[1] = p[1] - T(measured[1]);
+			return true;
+		}
+	};
+
+
+	/* One camera constraint: scale * (value - target). The parameter stays near
+	 * the target, with the square of the scale as its strength.
+	 *
+	 * The old solver added 'weight * diff * diff' to the cost, so bundle_adjustment()
+	 * passes the square root of the weight as the scale. camera_refine() passes the
+	 * weight itself, because its residuals have the weight in front of the distance. */
+	class CameraConstraintCost : public ceres::CostFunction {
+	public:
+		CameraConstraintCost(int cnp, int index, double scale, double target)
+			: cnp_(cnp), index_(index), scale_(scale), target_(target)
+		{
+			set_num_residuals(1);
+			mutable_parameter_block_sizes()->push_back(cnp);
+		}
+
+		bool Evaluate(double const *const *parameters, double *residuals,
+			double **jacobians) const override
+		{
+			const double *cam = parameters[0];
+			residuals[0] = scale_ * (cam[index_] - target_);
+
+			if (jacobians && jacobians[0]) {
+				double *jac = jacobians[0];
+				for (int i = 0; i < cnp_; ++i)
+					jac[i] = 0.0;
+				jac[index_] = scale_;
+			}
+			return true;
+		}
+
+	private:
+		int cnp_;
+		int index_;
+		double scale_;
+		double target_;
+	};
+
+
+	/* One point constraint: the point stays near a fixed position. The scale is
+	 * the square root of the weight, because the old solver added weight * diff^2
+	 * to the cost. */
+	class PointConstraintCost : public ceres::CostFunction {
+	public:
+		PointConstraintCost(double scale, const double *target)
+			: scale_(scale)
+		{
+			set_num_residuals(3);
+			mutable_parameter_block_sizes()->push_back(3);
+			for (int i = 0; i < 3; ++i)
+				target_[i] = target[i];
+		}
+
+		bool Evaluate(double const *const *parameters, double *residuals,
+			double **jacobians) const override
+		{
+			const double *pt = parameters[0];
+			for (int i = 0; i < 3; ++i)
+				residuals[i] = scale_ * (pt[i] - target_[i]);
+
+			if (jacobians && jacobians[0]) {
+				double *jac = jacobians[0];
+				for (int r = 0; r < 3; ++r)
+					for (int c = 0; c < 3; ++c)
+						jac[r * 3 + c] = (r == c) ? scale_ : 0.0;
+			}
+			return true;
+		}
+
+	private:
+		double scale_;
+		double target_[3];
+	};
+
+
+	/* Build the cost term of one observation. The size of the camera block (6, 7,
+	 * 8 or 9) decides which template is used. */
+	template <int CNP>
+	static ceres::CostFunction *make_projection_cost(const camera_params_t *camera,
+		const projection_options_t &options, double mx, double my)
+	{
+		ProjectionCost<CNP> *cost = new ProjectionCost<CNP>();
+		cost->camera = camera;
+		cost->options = options;
+		cost->measured[0] = mx;
+		cost->measured[1] = my;
+		return new ceres::AutoDiffCostFunction<ProjectionCost<CNP>, 2, CNP, 3>(cost);
+	}
+
+
+	static ceres::CostFunction *create_projection_cost(int cnp,
+		const camera_params_t *camera, const projection_options_t &options,
+		double mx, double my)
+	{
+		switch (cnp) {
+		case 6: return make_projection_cost<6>(camera, options, mx, my);
+		case 7: return make_projection_cost<7>(camera, options, mx, my);
+		case 8: return make_projection_cost<8>(camera, options, mx, my);
+		default: return make_projection_cost<9>(camera, options, mx, my);
+		}
+	}
 
 	/* Project one 3D point with the final camera of the refinement.
 	 *
@@ -662,128 +604,138 @@ namespace sfm {
 	}
 
 
-
-
-
-	/* Allocate memory and stop the program when the allocation fails. The
-	 * 'where' text goes into the error message, so the caller can be found. */
-	static void *safe_malloc(int n, const char *where)
-	{
-		void *mem = malloc(n);
-
-		if (mem == NULL) {
-			if (where) {
-				printf("[safe_malloc] Error allocating %d bytes "
-					"of memory at %s\n", n, where);
-			}
-			else {
-				printf("[safe_malloc] Error allocating %d bytes of memory\n", n);
-			}
-
-			fflush(stdout);
-			exit(1);
-		}
-
-		return mem;
-	}
-
-	/* Cache of the rotations of the last call. SBA asks for the projection of
-	 * many points of the same camera with the same parameters, and rotating the
-	 * camera again for every point is expensive. The cache keeps the rotation
-	 * vector and the rotation matrix of each camera, and is rebuilt only when the
-	 * rotation vector changes. */
-	static double *global_last_ws = NULL;
-	static double *global_last_Rs = NULL;
-
-	/* Reprojection routine that SBA calls during the iteration. This is the
-	 * fastest path: it uses the rotation cache and applies the distortion only
-	 * when the bundle estimates it.
+	/* Refine the pose of a single camera, and optionally its focal length and its
+	 * radial distortion, with a small dense Ceres problem. The 3D points do not
+	 * move.
 	 *
-	 * j     camera index
-	 * i     point index
-	 * aj    the camera parameters, cnp values
-	 * bi    the 3D point
-	 * xij   the output image point */
-	static void sfm_project_point3(int j, int i, double *aj, double *bi,
-		double *xij, void *adata)
+	 * num_points   number of 2D-3D pairs
+	 * points       the 3D points
+	 * projs        the measured image points, in pixels, y up
+	 * params       the camera; it is updated in place
+	 * adjust_focal when non-zero, the focal length is a free parameter
+	 * estimate_distortion when non-zero, k0 and k1 are free parameters
+	 *
+	 * The solver starts from the current values. The constraints of the camera
+	 * (params->constrained, params->constraints, params->weights) are turned into
+	 * extra residuals of the least-squares problem. */
+	void camera_refine(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
+		camera_params_t *params, int adjust_focal,
+		int estimate_distortion)
 	{
-		sfm_global_t *globs = (sfm_global_t *)adata;
+		if (num_points <= 0)
+			return;
 
-		double K[9] =
-		{ 1.0, 0.0, 0.0,
-		0.0, 1.0, 0.0,
-		0.0, 0.0, 1.0 };
+		/* The parameter vector is [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ]. The
+		 * rotation correction w starts at zero, because the current rotation is the
+		 * starting point. */
+		const int cnp = (adjust_focal ? 7 : 6) + (estimate_distortion ? 2 : 0);
 
-		double *w, *dt, *k;
-
-		/* Compute intrinsics */
-		if (!globs->est_focal_length) {
-			K[0] = K[4] = globs->init_params[j].f; // globs->global_params.f;
-		}
-		else if (globs->const_focal_length) {
-			printf("Error: case of constant focal length "
-				"has not been implemented.\n");
-			K[0] = K[4] = globs->global_params.f;
-		}
-		else {
-#ifndef TEST_FOCAL
-			K[0] = K[4] = aj[6];
-#else
-			K[0] = K[4] = aj[6] / globs->init_params[j].f_scale;
-#endif
+		double cam[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		cam[0] = params->t[0];
+		cam[1] = params->t[1];
+		cam[2] = params->t[2];
+		if (adjust_focal)
+			cam[6] = params->f;
+		if (estimate_distortion) {
+			cam[cnp - 2] = params->k[0];
+			cam[cnp - 1] = params->k[1];
 		}
 
-		/* Compute translation, rotation update */
-		dt = aj + 0;
-		w = aj + 3;
+		projection_options_t options;
+		options.est_focal_length = adjust_focal;
+		options.explicit_camera_centers = 1;
+		options.estimate_distortion = estimate_distortion;
+		options.f_scale = 1.0;
+		options.k_scale = params->k_scale;
 
-		if (globs->est_focal_length)
-			k = aj + 7;
-		else
-			k = aj + 6;
+		ceres::Problem problem;
+		problem.AddParameterBlock(cam, cnp);
 
-		if (w[0] != global_last_ws[3 * j + 0] ||
-			w[1] != global_last_ws[3 * j + 1] ||
-			w[2] != global_last_ws[3 * j + 2]) {
+		/* The points do not move, so every point block is constant. */
+		std::vector<double> pts(3 * num_points);
+		for (int i = 0; i < num_points; ++i) {
+			double *pt = pts.data() + 3 * i;
+			pt[0] = points[i].x;
+			pt[1] = points[i].y;
+			pt[2] = points[i].z;
 
-			rot_update(globs->init_params[j].R, w, global_last_Rs + 9 * j);
-			global_last_ws[3 * j + 0] = w[0];
-			global_last_ws[3 * j + 1] = w[1];
-			global_last_ws[3 * j + 2] = w[2];
+			problem.AddParameterBlock(pt, 3);
+			problem.SetParameterBlockConstant(pt);
+
+			ceres::CostFunction *cost = create_projection_cost(cnp, params, options,
+				projs[i].x, projs[i].y);
+			problem.AddResidualBlock(cost, nullptr, cam, pt);
 		}
 
-		sfm_project_rd(globs->init_params + j, K, k, global_last_Rs + 9 * j,
-			dt, bi, xij, globs->estimate_distortion,
-			globs->explicit_camera_centers);
+		/* Soft constraint on the focal length: the residual grows with the
+		 * distance from the wanted value. The weight is scaled by the number of
+		 * points, so the constraint keeps the same strength relative to the data
+		 * when the number of points changes. */
+		if (adjust_focal && params->constrained[6]) {
+			printf("[camera_refine] Constraining focal length to %0.3f "
+				"(weight: %0.3f)\n",
+				params->constraints[6],
+				num_points * params->weights[6]);
+
+			const double weight = 1.0 * num_points * params->weights[6];
+			problem.AddResidualBlock(
+				new CameraConstraintCost(cnp, 6, weight, params->constraints[6]),
+				nullptr, cam);
+			/* camera_refine() keeps the weight in front of the residual, as lmdif did. */
+		}
+
+		if (estimate_distortion) {
+			/* Weak pull of k0 and k1 towards zero, so they cannot run away when
+			 * the images do not need much distortion. */
+			const double weight = 0.05 * num_points;
+			problem.AddResidualBlock(
+				new CameraConstraintCost(cnp, cnp - 2, weight, 0.0), nullptr, cam);
+			problem.AddResidualBlock(
+				new CameraConstraintCost(cnp, cnp - 1, weight, 0.0), nullptr, cam);
+		}
+
+		ceres::Solver::Options solver_options;
+		solver_options.linear_solver_type = ceres::DENSE_QR;
+		solver_options.max_num_iterations = 200;
+		solver_options.function_tolerance = 1.0e-12;
+		solver_options.gradient_tolerance = 1.0e-10;
+		solver_options.parameter_tolerance = 1.0e-12;
+		solver_options.minimizer_progress_to_stdout = false;
+		solver_options.logging_type = ceres::SILENT;
+
+		ceres::Solver::Summary summary;
+		ceres::Solve(solver_options, &problem, &summary);
+
+		/* Copy the result back: the translation is absolute, the rotation is the
+		 * old one with the correction applied, the focal length and the distortion
+		 * are the new values. */
+		double Rnew[9];
+		params->t[0] = cam[0];
+		params->t[1] = cam[1];
+		params->t[2] = cam[2];
+		rot_update(params->R, cam + 3, Rnew);
+		memcpy(params->R, Rnew, 9 * sizeof(double));
+
+		if (adjust_focal)
+			params->f = cam[6];
+
+		if (estimate_distortion) {
+			params->k[0] = cam[cnp - 2];
+			params->k[1] = cam[cnp - 1];
+		}
 	}
 
-	/* Same as sfm_project_point3(), but the 3D point comes from the point array
-	 * of the context. SBA uses this form when the points do not move. */
-	static void sfm_project_point3_mot(int j, int i, double *aj,
-		double *xij, void *adata)
-	{
-		sfm_global_t *globs = (sfm_global_t *)adata;
-		double *b = globs->points[i].data();
 
-		sfm_project_point3(j, i, aj, b, xij, adata);
-	}
-
-
-/* The sba library version 1.2.1 changed the signature of the levmar calls:
- * the 2 element 'jac_pattern' argument was removed and the options array grew.
- * The code below keeps both forms. */
-#define SBA_V121
-
-	/* Run the sparse bundle adjustment on all cameras and all points.
+	/* Run the bundle adjustment on all cameras and all points with Ceres Solver.
 	 *
 	 * num_pts            number of 3D points
 	 * num_cameras        number of cameras
-	 * ncons              number of camera constraints per camera
+	 * ncons              number of leading cameras that stay fixed (the gauge)
 	 * vmask              visibility mask, one byte per (point, camera) pair
 	 * projections        measured image points, two doubles per visible pair
 	 * est_focal_length   when non-zero, each camera gets its own focal length
 	 * const_focal_length when non-zero, all cameras share one focal length
-	 *                    (not implemented)
+	 *                    (the value of the first camera is used)
 	 * undistort          when non-zero, each camera also gets k0 and k1
 	 * explicit_camera_centers  when non-zero, t is the camera center
 	 * init_camera_params cameras in and out
@@ -793,8 +745,8 @@ namespace sfm {
 	 * pt_constraints     constraint position of every point (0,0,0 means none)
 	 * pt_constraint_weight weight of the point constraints
 	 * fix_points         when non-zero, only the cameras move
-	 * eps2               relative stopping threshold of the solver
-	 * Vout..Wout         output of the SVD, used to reject ill-conditioned points
+	 * eps2               stopping threshold of the solver
+	 * Vout..Wout         not used by Ceres; the arguments stay for the old callers
 	 *
 	 * The camera parameter vector of one camera has this layout:
 	 *   [ t0 t1 t2 | w0 w1 w2 | f | k0 k1 ]
@@ -818,29 +770,10 @@ namespace sfm {
 		double eps2,
 		double *Vout,
 		double *Sout,
-		double *Uout, double *Wout
-		/* size num_cameras ** 2 * cnp * cnp */)
+		double *Uout, double *Wout)
 	{
-		int cnp;
-		double *params;
-
-#ifdef SBA_V121
-		double opts[6]; // opts[5];
-#else
-		double opts[3];
-#endif
-		double info[10];
-
-		int i, j, base;
-		int num_camera_params, num_pt_params, num_params;
-
-		sfm_global_t global_params;
-
-		// #ifndef SBA_V121
-		camera_constraints_t *constraints = NULL;
-		// #endif
-
-		point_constraints_t *point_constraints = NULL;
+		if (num_cameras <= 0 || num_pts <= 0)
+			return;
 
 		/* The focal length enters the solver in thousands of pixels and the
 		 * distortion is multiplied by 5, so both are of order one. The original
@@ -850,382 +783,227 @@ namespace sfm {
 
 		/* Number of parameters of one camera: pose, then focal length, then
 		 * distortion. */
-		if (est_focal_length)
-			cnp = 7;
-		else
-			cnp = 6;
+		const int cnp = (est_focal_length ? 7 : 6) + (undistort ? 2 : 0);
 
-		if (undistort)
-			cnp += 2;
+		/* One array holds the cameras first and then the points. Ceres gets one
+		 * parameter block for each camera and each point; the blocks do not overlap. */
+		std::vector<double> params(cnp * num_cameras + 3 * num_pts, 0.0);
+		double *cam_base = params.data();
+		double *pt_base = params.data() + cnp * num_cameras;
 
-		num_camera_params = cnp * num_cameras;
-		num_pt_params = 3 * num_pts;
-		num_params = num_camera_params + num_pt_params;
-
-		params = (double *)safe_malloc(sizeof(double) * num_params, "params");
-
-		/* Fill parameters */
-		for (j = 0; j < num_cameras; j++) {
-			int c = 0;
+		for (int j = 0; j < num_cameras; ++j) {
+			camera_params_t &camera = init_camera_params[j];
 
 #ifdef TEST_FOCAL
-			init_camera_params[j].f_scale = f_scale;
-			init_camera_params[j].k_scale = k_scale;
+			camera.f_scale = f_scale;
+			camera.k_scale = k_scale;
 #else
-			init_camera_params[j].f_scale = 1.0;
-			init_camera_params[j].k_scale = 1.0;
+			camera.f_scale = 1.0;
+			camera.k_scale = 1.0;
 #endif
 
-			/* Translation is zero */
-			params[cnp * j + 0] = init_camera_params[j].t[0]; // 0.0;
-			params[cnp * j + 1] = init_camera_params[j].t[1]; // 0.0;
-			params[cnp * j + 2] = init_camera_params[j].t[2]; // 0.0;
+			double *cam = cam_base + cnp * j;
 
-			/* Rotation is zero */
-			params[cnp * j + 3] = 0.0;
-			params[cnp * j + 4] = 0.0;
-			params[cnp * j + 5] = 0.0;
+			/* Translation. */
+			cam[0] = camera.t[0];
+			cam[1] = camera.t[1];
+			cam[2] = camera.t[2];
 
+			/* Rotation correction: starts at zero. */
+			cam[3] = 0.0;
+			cam[4] = 0.0;
+			cam[5] = 0.0;
+
+			int index = 6;
 			if (est_focal_length) {
-				/* Focal length is initial estimate */
-#ifndef TEST_FOCAL
-				params[cnp * j + 6] = init_camera_params[j].f;
-#else
-				params[cnp * j + 6] =
-					init_camera_params[j].f * init_camera_params[j].f_scale;
-#endif
-				c = 7;
-			}
-			else {
-				c = 6;
+				cam[6] = camera.f * camera.f_scale;
+				index = 7;
 			}
 
 			if (undistort) {
-#ifndef TEST_FOCAL
-				params[cnp * j + c] = init_camera_params[j].k[0];
-				params[cnp * j + c + 1] = init_camera_params[j].k[1];
-#else
-				double scale = init_camera_params[j].k_scale;
-				params[cnp * j + c] = init_camera_params[j].k[0] * scale;
-				params[cnp * j + c + 1] = init_camera_params[j].k[1] * scale;
-#endif
+				cam[index] = camera.k[0] * camera.k_scale;
+				cam[index + 1] = camera.k[1] * camera.k_scale;
 			}
 		}
 
-		base = num_camera_params;
-		for (i = 0; i < num_pts; i++) {
-			params[base + 3 * i + 0] = init_pts[i].x;
-			params[base + 3 * i + 1] = init_pts[i].y;
-			params[base + 3 * i + 2] = init_pts[i].z;
+		for (int i = 0; i < num_pts; ++i) {
+			double *pt = pt_base + 3 * i;
+			pt[0] = init_pts[i].x;
+			pt[1] = init_pts[i].y;
+			pt[2] = init_pts[i].z;
 		}
 
-		/* Options of the SBA solver: initial damping, minimum and maximum damping
-		 * and the stopping tests. opts[2] holds the relative error threshold that
-		 * the caller passes in. */
-		opts[0] = 1.0e-3;
-		opts[1] = 1.0e-10; // 1.0e-15;
-		opts[2] = eps2; // 0.0;  // 1.0e-10; // 1.0e-15;
+		projection_options_t options;
+		options.est_focal_length = est_focal_length;
+		options.explicit_camera_centers = explicit_camera_centers;
+		options.estimate_distortion = undistort;
+		options.f_scale = f_scale;
+		options.k_scale = k_scale;
 
-#ifdef SBA_V121
-		opts[3] = 1.0e-12;
-		// opts[4] = 4.0e-2;
-		opts[4] = 0.0;
-		opts[5] = 4.0e-2; // change this back to opts[4] for sba v1.2.1
-#endif
+		ceres::Problem problem;
 
-		// opts[1] = 1.0e-8;
-		// opts[2] = 1.0e-8;
+		for (int j = 0; j < num_cameras; ++j) {
+			double *cam = cam_base + cnp * j;
+			problem.AddParameterBlock(cam, cnp);
 
-		// #ifndef SBA_V121
-		/* Copy the camera constraints into the arrays that SBA expects. A
-		 * constraint is a target value plus a weight. When the focal length or the
-		 * distortion are scaled above, the target and the weight must be scaled in
-		 * the same way: the weight of a scaled value x' = s * x grows with
-		 * 1 / s^2, because the residual is weight * (x' - target'). */
+			/* The leading cameras keep the gauge (position, rotation and scale). */
+			if (j < ncons)
+				problem.SetParameterBlockConstant(cam);
+		}
+
+		for (int i = 0; i < num_pts; ++i) {
+			double *pt = pt_base + 3 * i;
+			problem.AddParameterBlock(pt, 3);
+			if (fix_points)
+				problem.SetParameterBlockConstant(pt);
+		}
+
+		/* Camera constraints. A constraint is a target value plus a weight. When
+		 * the focal length or the distortion are scaled above, the target and the
+		 * weight must be scaled in the same way: the weight of a scaled value
+		 * x' = s * x grows with 1 / s^2, because the residual is
+		 * weight * (x' - target'). */
 		if (use_constraints) {
-			constraints =
-				(camera_constraints_t *)
-				malloc(num_cameras * sizeof(camera_constraints_t));
+			for (int j = 0; j < num_cameras; ++j) {
+				const camera_params_t &camera = init_camera_params[j];
+				double *cam = cam_base + cnp * j;
 
-			for (i = 0; i < num_cameras; i++) {
-				constraints[i].constrained = (char *)malloc(cnp);
-				constraints[i].constraints =
-					(double *)malloc(sizeof(double) * cnp);
-				constraints[i].weights = (double *)malloc(sizeof(double) * cnp);
+				for (int c = 0; c < cnp; ++c) {
+					if (!camera.constrained[c])
+						continue;
 
-				memcpy(constraints[i].constrained,
-					init_camera_params[i].constrained, cnp * sizeof(char));
-				memcpy(constraints[i].constraints,
-					init_camera_params[i].constraints, cnp * sizeof(double));
-				memcpy(constraints[i].weights,
-					init_camera_params[i].weights, cnp * sizeof(double));
+					double target = camera.constraints[c];
+					double weight = camera.weights[c];
 
-#ifdef TEST_FOCAL
-				if (est_focal_length) {
-					constraints[i].constraints[6] *= f_scale;
-					constraints[i].weights[6] *= (1.0 / (f_scale * f_scale));
-				}
+					if (c == 6 && est_focal_length) {
+						target *= f_scale;
+						weight *= (1.0 / (f_scale * f_scale));
+					}
+					else if (undistort && (c == 7 || c == 8)) {
+						target *= k_scale;
+						weight *= (1.0 / (k_scale * k_scale));
+					}
 
-				if (undistort) {
-					constraints[i].constraints[7] *= k_scale;
-					constraints[i].weights[7] *= (1.0 / (k_scale * k_scale));
-
-					constraints[i].constraints[8] *= k_scale;
-					constraints[i].weights[8] *= (1.0 / (k_scale * k_scale));
-				}
-#endif
-			}
-		}
-		// #endif
-
-		/* Point constraints pull a 3D point to a fixed position. A constraint
-		 * of (0, 0, 0) means that the point is free. */
-		if (use_point_constraints) {
-			point_constraints =
-				(point_constraints_t *)
-				malloc(num_pts * sizeof(point_constraints_t));
-
-			for (i = 0; i < num_pts; i++) {
-				if (pt_constraints[i].x == 0.0 && pt_constraints[i].y == 0.0 && pt_constraints[i].z == 0.0) {
-					point_constraints[i].constrained = 0;
-					point_constraints[i].constraints[0] = 0.0;
-					point_constraints[i].constraints[1] = 0.0;
-					point_constraints[i].constraints[2] = 0.0;
-					point_constraints[i].weight = 0.0;
-				}
-				else {
-					// printf("[run_sfm] Constraining point %d\n", i);
-					point_constraints[i].constrained = 1;
-					point_constraints[i].weight = pt_constraint_weight;
-					point_constraints[i].constraints[0] = pt_constraints[i].x;
-					point_constraints[i].constraints[1] = pt_constraints[i].y;
-					point_constraints[i].constraints[2] = pt_constraints[i].z;
+					/* The old solver added weight * diff^2 to the cost, so the square
+					 * root of the weight is the scale of the residual. */
+					problem.AddResidualBlock(
+						new CameraConstraintCost(cnp, c, std::sqrt(weight), target),
+						nullptr, cam);
 				}
 			}
 		}
 
-		/* Fill the context that the projection routine reads. The camera array is
-		 * the one of the caller, so the projection routine always sees the initial
-		 * rotations and the translations. */
-		/* Fill global param struct */
-		global_params.num_cameras = num_cameras;
-		global_params.num_points = num_pts;
-		global_params.num_params_per_camera = cnp;
+		/* Point constraints pull a 3D point to a fixed position. A constraint of
+		 * (0, 0, 0) means that the point is free. The points do not move when
+		 * fix_points is set, so the constraints are not needed then. */
+		if (use_point_constraints && !fix_points) {
+			for (int i = 0; i < num_pts; ++i) {
+				if (pt_constraints[i].x == 0.0 && pt_constraints[i].y == 0.0 &&
+					pt_constraints[i].z == 0.0)
+					continue;
 
-		global_params.est_focal_length = est_focal_length;
-		global_params.const_focal_length = const_focal_length;
-		global_params.estimate_distortion = undistort;
-		global_params.explicit_camera_centers = explicit_camera_centers,
+				/* The old solver used weight * nvis as the strength of the constraint,
+				 * where nvis is the number of cameras that see the point. */
+				int nvis = 0;
+				for (int j = 0; j < num_cameras; ++j)
+					nvis += vmask[i * num_cameras + j] ? 1 : 0;
 
-			global_params.global_params.f = 1.0;
-		global_params.init_params = init_camera_params;
-
-		global_last_ws =
-			(double*)safe_malloc(3 * num_cameras * sizeof(double), "global_last_ws");
-
-		global_last_Rs =
-			(double*)safe_malloc(9 * num_cameras * sizeof(double), "global_last_ws");
-
-		global_params.points = init_pts;
-
-		for (i = 0; i < num_cameras; i++) {
-			global_last_ws[3 * i + 0] = 0.0;
-			global_last_ws[3 * i + 1] = 0.0;
-			global_last_ws[3 * i + 2] = 0.0;
-
-			memcpy(global_last_Rs + 9 * i,
-				init_camera_params[i].R, 9 * sizeof(double));
+				const double target[3] = { pt_constraints[i].x,
+					pt_constraints[i].y, pt_constraints[i].z };
+				problem.AddResidualBlock(
+					new PointConstraintCost(std::sqrt(pt_constraint_weight * nvis), target),
+					nullptr, pt_base + 3 * i);
+			}
 		}
 
-		/* Run the sparse bundle adjustment. SBA solves the normal equations with
-		 * the Schur complement: it factorises the camera block first and then
-		 * eliminates the points, which is what makes a large number of points
-		 * affordable. When fix_points is set, only the cameras move. */
-#define MAX_ITERS 150 // 256
-#define VERBOSITY 1
+		/* One residual block for every visible (point, camera) pair. The measured
+		 * points are packed in the order of the mask. */
+		int observation = 0;
+		for (int i = 0; i < num_pts; ++i) {
+			for (int j = 0; j < num_cameras; ++j) {
+				if (!vmask[i * num_cameras + j])
+					continue;
 
-#ifdef SBA_V121
-		if (fix_points == 0) {
-				sba_motstr_levmar(num_pts, num_cameras, ncons,
-					vmask, params, cnp, 3, projections, NULL, 2,
-					//remove NULL in prev line for sba v1.2.1
-					sfm_project_point3, NULL,
-					(void *)(&global_params),
-					MAX_ITERS, VERBOSITY, opts, info,
-					use_constraints, constraints,
-					use_point_constraints,
-					point_constraints, Vout, Sout, Uout, Wout);
-		}
-		else {
-				sba_mot_levmar(num_pts, num_cameras, ncons,
-					vmask, params, cnp, projections, NULL, 2,
-					sfm_project_point3_mot, NULL,
-					(void *)(&global_params),
-					MAX_ITERS, VERBOSITY, opts, info,
-					use_constraints, constraints);
-		}
-#else
-		if (fix_points == 0) {
-			sba_motstr_levmar(num_pts, num_cameras, ncons,
-				vmask, params, cnp, 3, projections, 2,
-				sfm_project_point2, NULL, (void *)(&global_params),
-				MAX_ITERS, VERBOSITY, opts, info,
-				use_constraints, constraints,
-				Vout, Sout, Uout, Wout);
-		}
-		else {
-			sba_mot_levmar(num_pts, num_cameras, ncons,
-				vmask, params, cnp, projections, 2,
-				sfm_mot_project_point, NULL, (void *)(&global_params),
-				MAX_ITERS, VERBOSITY, opts, info);
-		}
-#endif
+				const double mx = projections[2 * observation + 0];
+				const double my = projections[2 * observation + 1];
+				++observation;
 
-		printf("[run_sfm] Number of iterations: %d\n", (int)info[5]);
-		printf("info[6] = %0.3f\n", info[6]);
+				ceres::CostFunction *cost = create_projection_cost(cnp,
+					init_camera_params + j, options, mx, my);
+				problem.AddResidualBlock(cost, nullptr,
+					cam_base + cnp * j, pt_base + 3 * i);
+			}
+		}
+
+		/* The camera block is small compared with the number of points, so the
+		 * dense Schur complement is the right choice here. */
+		ceres::Solver::Options solver_options;
+		solver_options.linear_solver_type = ceres::DENSE_SCHUR;
+		solver_options.max_num_iterations = 150;
+		solver_options.function_tolerance = eps2;
+		solver_options.gradient_tolerance = 1.0e-12;
+		solver_options.parameter_tolerance = 1.0e-12;
+		solver_options.minimizer_progress_to_stdout = false;
+		solver_options.logging_type = ceres::SILENT;
+		solver_options.num_threads = 1;
+
+		ceres::Solver::Summary summary;
+		ceres::Solve(solver_options, &problem, &summary);
+
+		printf("[run_sfm] Number of iterations: %d\n", (int)summary.iterations.size());
+		printf("info[6] = %0.3f\n", summary.final_cost);
 
 		/* Copy the result back into the cameras. The parameter vector holds the
 		 * absolute translation and center, not an increment. The rotation is the
 		 * old rotation with the correction w applied on the left. The focal length
 		 * and the distortion are divided by their scale. */
-		/* Copy out the params */
-		for (j = 0; j < num_cameras; j++) {
-			double *dt = params + cnp * j + 0;
-			double *w = params + cnp * j + 3;
-			double Rnew[9];
-			int c;
+		for (int j = 0; j < num_cameras; ++j) {
+			camera_params_t &camera = init_camera_params[j];
+			double *cam = cam_base + cnp * j;
 
 			/* Translation */
-			init_camera_params[j].t[0] = dt[0];
-			init_camera_params[j].t[1] = dt[1];
-			init_camera_params[j].t[2] = dt[2];
-			// init_camera_params[j].t[0] += dt[0];
-			// init_camera_params[j].t[1] += dt[1];
-			// init_camera_params[j].t[2] += dt[2];
+			camera.t[0] = cam[0];
+			camera.t[1] = cam[1];
+			camera.t[2] = cam[2];
 
 			/* Rotation */
-			rot_update(init_camera_params[j].R, w, Rnew);
-			memcpy(init_camera_params[j].R, Rnew, 9 * sizeof(double));
+			double Rnew[9];
+			rot_update(camera.R, cam + 3, Rnew);
+			memcpy(camera.R, Rnew, 9 * sizeof(double));
 
-			/* Focal length */
+			int index = 6;
 			if (est_focal_length) {
-				c = 7;
-#ifndef TEST_FOCAL
-				init_camera_params[j].f = params[cnp * j + 6];
-#else
-				init_camera_params[j].f =
-					params[cnp * j + 6] / init_camera_params[j].f_scale;
-#endif
-			}
-			else {
-				c = 6;
+				camera.f = cam[6] / camera.f_scale;
+				index = 7;
 			}
 
 			if (undistort) {
-#ifndef TEST_FOCAL
-				init_camera_params[j].k[0] = params[cnp * j + c];
-				init_camera_params[j].k[1] = params[cnp * j + c + 1];
-#else
-				double scale = init_camera_params[j].k_scale;
-				init_camera_params[j].k[0] = params[cnp * j + c] / scale;
-				init_camera_params[j].k[1] = params[cnp * j + c + 1] / scale;
-#endif
+				camera.k[0] = cam[index] / camera.k_scale;
+				camera.k[1] = cam[index + 1] / camera.k_scale;
 			}
 
 #ifdef TEST_FOCAL
-			init_camera_params[j].f_scale = 1.0;
-			init_camera_params[j].k_scale = 1.0;
+			camera.f_scale = 1.0;
+			camera.k_scale = 1.0;
 #endif
 		}
 
-		base = num_camera_params;
-		for (i = 0; i < num_pts; i++) {
-			init_pts[i].x = params[base + 3 * i + 0];
-			init_pts[i].y = params[base + 3 * i + 1];
-			init_pts[i].z = params[base + 3 * i + 2];
+		for (int i = 0; i < num_pts; ++i) {
+			const double *pt = pt_base + 3 * i;
+			init_pts[i].x = pt[0];
+			init_pts[i].y = pt[1];
+			init_pts[i].z = pt[2];
 		}
 
-		// #define DEBUG_SFM
-#ifdef DEBUG_SFM
-		for (i = 0; i < num_cameras; i++) {
-			int num_projs = 0;
-			double error = 0.0;
-			double error_max = 0.0;
-			int idx_max = 0;
-			double px_max = 0.0, py_max = 0.0;
-
-			double K[9] = { init_camera_params[i].f, 0.0, 0.0,
-				0.0, init_camera_params[i].f, 0.0,
-				0.0, 0.0, 1.0 };
-			double w[3] = { 0.0, 0.0, 0.0 };
-			double dt[3] = { init_camera_params[i].t[0],
-				init_camera_params[i].t[1],
-				init_camera_params[i].t[2] };
-
-			// double dt[3] = { 0.0, 0.0, 0.0 };
-
-			for (j = 0; j < num_pts; j++) {
-				double b[3], pr[2];
-				double dx, dy, dist;
-
-				if (!vmask[j * num_cameras + i])
-					continue;
-
-				b[0] = Vx(init_pts[j]);
-				b[1] = Vy(init_pts[j]);
-				b[2] = Vz(init_pts[j]);
-
-				sfm_project(&(init_camera_params[i]), K, w, dt, b, pr,
-					global_params.explicit_camera_centers);
-
-				dx = pr[0] - Vx(projections[j * num_cameras + i]);
-				dy = pr[1] - Vy(projections[j * num_cameras + i]);
-
-				dist = dx * dx + dy * dy;
-				error += dist;
-
-				if (dist > error_max) {
-					idx_max = j;
-					error_max = dist;
-					px_max = Vx(projections[j * num_cameras + i]);
-					py_max = Vy(projections[j * num_cameras + i]);
-				}
-
-				num_projs++;
-			}
-
-			printf("Camera %d:  error = %0.3f (%0.3f)\n", i,
-				error, sqrt(error / num_projs));
-			printf("           error_max = %0.3f (%d)\n", sqrt(error_max), idx_max);
-			printf("           proj = %0.3f, %0.3f\n", px_max, py_max);
-		}
-#endif /* DEBUG_SFM */
-
-		/* Free the temporary arrays. SBA copies what it needs, so nothing of it
-		 * stays alive after the call. */
-		free(params);
-
-		// #ifndef SBA_V121
-		if (use_constraints) {
-			for (i = 0; i < num_cameras; i++) {
-				free(constraints[i].constraints);
-				free(constraints[i].constrained);
-				free(constraints[i].weights);
-			}
-			free(constraints);
-		}
-
-		free(global_last_ws);
-		free(global_last_Rs);
-
-		// #endif
+		/* The output arrays of the old sparse solver are not produced by Ceres. */
+		(void)Vout;
+		(void)Sout;
+		(void)Uout;
+		(void)Wout;
 	}
 
 
 }
-
-
-
 
 
 

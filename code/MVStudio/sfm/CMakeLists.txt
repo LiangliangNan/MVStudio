@@ -42,8 +42,9 @@ add_library(${PROJECT_NAME} STATIC ${${PROJECT_NAME}_SOURCES} ${${PROJECT_NAME}_
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${MVSTUDIO_INCLUDE_DIR})
 
+# Ceres Solver runs both the sparse bundle adjustment and the small camera refinement.
 target_link_libraries(${PROJECT_NAME}
-        3rd_sba
+        ceres
         3rd_easy3d
         3rd_mvglib
 )

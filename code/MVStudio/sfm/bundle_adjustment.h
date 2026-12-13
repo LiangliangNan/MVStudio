@@ -13,11 +13,11 @@ namespace sfm {
 	/*
 	 * Bundle adjustment: the joint refinement of the cameras and the 3D points.
 	 *
-	 * Two solvers live behind this interface:
-	 *  - bundle_adjustment(): the sparse Levenberg-Marquardt solver of SBA
-	 *    (3rd_party/sba). It refines all cameras and all points at once.
-	 *  - camera_refine(): a small dense solver (lmdif, from cminpack) that refines
-	 *    one camera and its points only. It is used when an image is added.
+	 * Two Ceres Solver problems live behind this interface:
+	 *  - bundle_adjustment(): the sparse problem with all cameras and all points.
+	 *    It uses the dense Schur complement of Ceres.
+	 *  - camera_refine(): a small dense problem that refines one camera with fixed
+	 *    points. It is used when an image is added.
 	 *
 	 * Conventions of the camera parameters (camera_params_t):
 	 *  - R is the world-to-camera rotation, 3 x 3 row-major;
@@ -83,7 +83,7 @@ namespace sfm {
 		int explicit_camera_centers, int undistort);
 
 	/*
-	 * Runs the sparse bundle adjustment (SBA) on all cameras and all points.
+	 * Runs the bundle adjustment on all cameras and all points.
 	 *
 	 * num_pts: number of 3D points.
 	 * num_cameras: number of cameras.

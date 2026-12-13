@@ -4,7 +4,7 @@ NOTE: There are usually many options to set up a development environment on each
 
 **Step #1. Install a C/C++ compiler, CMake and the system libraries.**
 
-MVStudio needs a compiler that supports C++14, CMake 3.12 or newer, and OpenGL 3.2 or newer on the machine that runs it. All the other libraries (ImGui, Easy3D, GLFW, SiftGPU, PMVS and so on) are in the `code/3rd_party` folder.
+MVStudio needs a compiler that supports C++17, CMake 3.12 or newer, and OpenGL 3.2 or newer on the machine that runs it. All the other libraries (Ceres Solver, ImGui, Easy3D, GLFW, SiftGPU, PMVS and so on) are in the `code/3rd_party` folder.
 
  - For Windows users, install [Microsoft Visual Studio](https://visualstudio.microsoft.com/) (NOT Visual Studio Code) and [CMake](https://cmake.org/download/). In the installer of Visual Studio, select the workload "Desktop development with C++". Build for `x64`.
 

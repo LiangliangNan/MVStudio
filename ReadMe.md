@@ -71,7 +71,7 @@ quarantine mark once:
 All third-party libraries are in the `code/3rd_party` folder. You need:
 
 - [CMake](https://cmake.org/download/) 3.12 or newer;
-- a compiler that supports `>= C++14`.
+- a compiler that supports `>= C++17`.
 
 On macOS the build targets macOS 15 or newer.
 

@@ -15,10 +15,30 @@ add_subdirectory(glfw)
 add_subdirectory(rply)
 add_subdirectory(imgui)
 
-# The numerical libraries of the reconstruction.
-add_subdirectory(cminpack)
+# Ceres Solver: the nonlinear least-squares solver of the sparse and the camera steps.
+# It uses the Eigen copy of this folder, so no other linear algebra library is needed.
+# miniglog gives it a logger, and the sparse Schur solver uses the Eigen sparse Cholesky.
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
+set(PROVIDE_UNINSTALL_TARGET OFF CACHE BOOL "" FORCE)
+set(MINIGLOG ON CACHE BOOL "" FORCE)
+set(GFLAGS OFF CACHE BOOL "" FORCE)
+set(SUITESPARSE OFF CACHE BOOL "" FORCE)
+set(CXSPARSE OFF CACHE BOOL "" FORCE)
+set(ACCELERATESPARSE OFF CACHE BOOL "" FORCE)
+set(USE_CUDA OFF CACHE BOOL "" FORCE)
+set(LAPACK OFF CACHE BOOL "" FORCE)
+set(EIGENSPARSE ON CACHE BOOL "" FORCE)
+set(EIGENMETIS OFF CACHE BOOL "" FORCE)
+set(Eigen3_DIR ${MVSTUDIO_THIRD_PARTY}/eigen/cmake CACHE PATH "" FORCE)
+add_subdirectory(ceres)
+set_target_properties(ceres PROPERTIES FOLDER "3rd_party")
+
+# nlopt: the bounded local optimizer of the PMVS patch expansion. Ceres has no derivative-free
+# optimizer, so this one stays.
 add_subdirectory(nlopt)
-add_subdirectory(sba)
 
 # The dependencies of the upstream CMVS-PMVS sources. (The photos are read and written
 # with the stb headers instead of CImg and libjpeg.)
