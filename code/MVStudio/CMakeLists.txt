@@ -41,9 +41,10 @@ if (APPLE)
             )
 else ()
     if (WIN32)
+        # The icon of the program, in the simple way of the Mapple example of Easy3D:
+        # the resource script lies next to the icon and the build compiles it in.
+        enable_language(RC)
         set(${PROJECT_NAME}_RC ${CMAKE_CURRENT_SOURCE_DIR}/Resources/MVStudio.rc)
-        set_source_files_properties(${${PROJECT_NAME}_RC} PROPERTIES
-                COMPILE_DEFINITIONS MVSTUDIO_RESOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Resources")
     endif ()
 
     add_executable(${PROJECT_NAME} ${${PROJECT_NAME}_HEADERS} ${${PROJECT_NAME}_SOURCES} ${${PROJECT_NAME}_RC})

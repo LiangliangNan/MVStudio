@@ -1,14 +1,6 @@
-// Microsoft Visual C++ generated resource script.
-//
-/////////////////////////////////////////////////////////////////////////////
-// English (U.S.) resources
-
-/////////////////////////////////////////////////////////////////////////////
-//
-// Icon
-//
-
-// Icon with lowest ID value placed first to ensure application icon
-// remains consistent on all systems.
-IDI_ICON_MAIN           ICON                    "MVStudio.ico"
-
+// Application icon, compiled into MVStudio.exe by the Windows build.
+// IDI_ICON_MAIN is the icon of the file in Explorer and of the shortcut.
+// GLFW_ICON is the name GLFW looks for: it gives the same icon to the window
+// and to the taskbar button.
+IDI_ICON_MAIN    ICON    "MVStudio.ico"
+GLFW_ICON        ICON    "MVStudio.ico"
