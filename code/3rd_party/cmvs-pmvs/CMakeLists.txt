@@ -8,9 +8,11 @@ INCLUDE("pmvs.cmake")
 ADD_LIBRARY(3rd_cmvs-pmvs STATIC
             ${3rd_cmvs-pmvs_SRC})
 
+# The photos are read and written with the stb headers, whose implementation lives in Easy3D
+# (fileio/image_io.cpp). nlopt is the optimizer of the patch expansion.
 TARGET_LINK_LIBRARIES(3rd_cmvs-pmvs
         3rd_nlopt
-        3rd_jpeg
+        3rd_easy3d
 )
 
 
@@ -27,16 +29,13 @@ target_include_directories(3rd_cmvs-pmvs PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/pmvs
         ${CMAKE_CURRENT_LIST_DIR}/image
         ${CMAKE_CURRENT_LIST_DIR}/numeric
-        ${MVSTUDIO_THIRD_PARTY}/cimg
-        ${MVSTUDIO_THIRD_PARTY}/jpeg
-        ${MVSTUDIO_BUILD_DIR}/3rd_party/jpeg
+        ${MVSTUDIO_THIRD_PARTY}
         ${MVSTUDIO_THIRD_PARTY}/eigen
         )
 
 set_target_properties(3rd_cmvs-pmvs PROPERTIES FOLDER "3rd_party")
 
-# The upstream sources use sprintf(), and they include CImg, which shifts negative values
-# and calls memcpy with non-trivial types. Changing that code is not our job, so these
+# The upstream sources use sprintf(). Changing that code is not our job, so these
 # warnings are turned off for this target only. All the other targets keep the full set.
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(3rd_cmvs-pmvs PRIVATE

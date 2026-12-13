@@ -1,29 +1,18 @@
 #include <list>
 #include <fstream>
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include "../numeric/mat4.h"
 #include "image.h"
-#include <setjmp.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
 
-// CImg
-#define cimg_display 0
-#if defined(PMVS_HAVE_PNG)		// See CMakeLists.txt
-#	define cimg_use_png
-#endif
-#define cimg_use_jpeg
-#if defined(PMVS_HAVE_TIFF)		// See CMakeLists.txt
-#	define cimg_use_tiff
-#endif
-//#define cimg_use_zlib
-#if defined(_DEBUG)
-#	define cimg_verbosity 2
-#else
-#	define cimg_verbosity 0
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <CImg.h>
+// Photos are read and written with stb_image and stb_image_write: the same two headers that the
+// application and Easy3D use. Their implementations are compiled once, in
+// code/3rd_party/easy3d/fileio/image_io.cpp, so this file only includes the declarations.
+#include <stb/stb_image.h>
+#include <stb/stb_image_write.h>
 
 using namespace std;
 using namespace Image;
@@ -491,47 +480,92 @@ void Cimage::setEdge(const float threshold) {
   buildEdge();
 }
 
+// Reads a PNM photo: P6 (colour) or P5 (gray, which becomes gray RGB). stb_image has no
+// reader for this format, and PMVS writes PPM files, so this function covers it.
+static int readPnmImage(const std::string& file,
+                        std::vector<unsigned char>& image,
+                        int& width, int& height) {
+  std::ifstream ifstr(file.c_str(), std::ios::binary);
+  if (!ifstr.is_open())
+    return 0;
+
+  std::string magic;
+  ifstr >> magic;
+  if (magic != "P6" && magic != "P5")
+    return 0;
+
+  // The header can hold comments and any number of spaces between its fields.
+  const auto next_number = [&ifstr]() -> int {
+    while (ifstr) {
+      const int c = ifstr.peek();
+      if (c == '#') {                   // a comment runs to the end of the line
+        std::string line;
+        std::getline(ifstr, line);
+      }
+      else if (c != EOF && std::isspace(c))
+        ifstr.get();
+      else
+        break;
+    }
+    int value = -1;
+    ifstr >> value;
+    return value;
+  };
+
+  width = next_number();
+  height = next_number();
+  const int max_value = next_number();
+  if (width <= 0 || height <= 0 || max_value != 255)
+    return 0;
+
+  // One whitespace character ends the header; a Windows line end counts as one.
+  char separator = 0;
+  ifstr.get(separator);
+  if (separator == '\r' && ifstr.peek() == '\n')
+    ifstr.get();
+
+  const std::size_t pixels = (std::size_t)width * height;
+  std::vector<unsigned char> raw(magic == "P6" ? pixels * 3 : pixels);
+  ifstr.read((char*)raw.data(), (std::streamsize)raw.size());
+  if (!ifstr)                           // the file is shorter than its header says
+    return 0;
+
+  if (magic == "P6")
+    image.swap(raw);
+  else {
+    // A gray photo becomes gray RGB, the layout that the image pyramid expects.
+    image.resize(pixels * 3);
+    for (std::size_t i = 0; i < pixels; ++i) {
+      image[3 * i] = raw[i];
+      image[3 * i + 1] = raw[i];
+      image[3 * i + 2] = raw[i];
+    }
+  }
+  return 1;
+}
+
 int Cimage::readAnyImage(const std::string file,
                         std::vector<unsigned char>& image,
                         int& width, int& height, const int fast)
 {
-  // Use CImg for image loading
-  cimg_library::CImg<unsigned char> cimage;
-  try
-  {
-    cimage.load(file.c_str());	// CImg determines the file type by extension
-    if(!cimage.is_empty())
-    {
-      if(cimage.spectrum() < 3)
-      {
-        cerr << "Unsufficient components (not a color image). Component num is " << cimage.spectrum() << endl;
-        return 1;
-      }
-      width = cimage.width();
-      height = cimage.height();
-      image.resize( cimage.size() );
+  (void)fast;  // the whole photo is read; nothing reads a part of it
 
-      // CImg holds the image internally in a different order, so we need to reorder it here
-      int i = 0;
-      for(int y = 0; y < cimage.height(); y++)
-      {
-        for(int x = 0; x < cimage.width(); x++)
-        {
-          for(int c = 0; c < 3; c++)
-		  {
-            image[i] = cimage(x, y, 0, c);
-            i++;
-		  }
-		}
-	  }
-    }
+  // stb_image gives 8-bit RGB rows, top row first: the order of the image pyramid, so the
+  // pixels go into the vector unchanged.
+  int channels = 0;
+  unsigned char* pixels = stbi_load(file.c_str(), &width, &height, &channels, 3);
+  if (pixels) {
+    image.assign(pixels, pixels + (std::size_t)3 * width * height);
+    stbi_image_free(pixels);
+    return 1;
   }
-  catch(cimg_library::CImgException &e)
-  {
-    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
-	return 0;
-  }
-  return 1;
+
+  // stb_image does not read PNM, so try that format too.
+  if (readPnmImage(file, image, width, height))
+    return 1;
+
+  std::cerr << "Couldn't read image " << file << " (" << stbi_failure_reason() << ")" << std::endl;
+  return 0;
 }
 
 int Cimage::readPBMImage(const std::string file,
@@ -711,42 +745,10 @@ int Cimage::readPPMImage(const std::string file,
   if (file.substr(file.length() - 3, file.length()) != "ppm")
     return 0;
 
-  // Use CImg for image loading
-  cimg_library::CImg<unsigned char> cimage;
-  try
-  {
-    cimage.load_pnm(file.c_str());
-    if(!cimage.is_empty())
-    {
-      if(cimage.spectrum() != 1
-        && cimage.spectrum() != 3)
-      {
-        cerr << "Cannot handle this component. Component num is " << cimage.spectrum() << endl;
-        return 1;
-      }
-      width = cimage.width();
-      height = cimage.height();
-      image.resize( cimage.size() );
-
-      // CImg holds the image internally in a different order, so we need to reorder it here
-      int i = 0;
-      for(int y = 0; y < cimage.height(); y++)
-      {
-        for(int x = 0; x < cimage.width(); x++)
-        {
-          for(int c = 0; c < cimage.spectrum(); c++)
-		  {
-            image[i] = cimage(x, y, 0, c);
-            i++;
-		  }
-		}
-	  }
-    }
-  }
-  catch(cimg_library::CImgException &e)
-  {
-    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
-	return 0;
+  (void)fast;
+  if (!readPnmImage(file, image, width, height)) {
+    std::cerr << "Couldn't read image " << file << std::endl;
+    return 0;
   }
   return 1;
 }
@@ -777,26 +779,6 @@ int Cimage::writePPMImage(const std::string file,
 //----------------------------------------------------------------------
 // Jpeg functions
 //----------------------------------------------------------------------
-struct my_error_mgr {
-  struct jpeg_error_mgr pub;	/* "public" fields */
-
-  jmp_buf setjmp_buffer;	/* for return to caller */
-};
-typedef struct my_error_mgr * my_error_ptr;
-
-METHODDEF(void)
-my_error_exit (j_common_ptr cinfo)
-{
-  /* cinfo->err really points to a my_error_mgr struct, so coerce pointer */
-  my_error_ptr myerr = (my_error_ptr) cinfo->err;
-
-  /* Always display the message. */
-  /* We could postpone this until after returning, if we chose. */
-  (*cinfo->err->output_message) (cinfo);
-
-  /* Return control to the setjmp point */
-  longjmp(myerr->setjmp_buffer, 1);
-}
 
 int Cimage::readJpegImage(const std::string file,
 			  std::vector<unsigned char>& image,
@@ -804,92 +786,22 @@ int Cimage::readJpegImage(const std::string file,
   if (file.substr(file.length() - 3, file.length()) != "jpg")
     return 0;
 
-  // Use CImg for image loading
-  cimg_library::CImg<unsigned char> cimage;
-  try
-  {
-    cimage.load_jpeg(file.c_str());
-    if(!cimage.is_empty())
-    {
-      if(cimage.spectrum() != 1
-        && cimage.spectrum() != 3)
-      {
-        cerr << "Cannot handle this component. Component num is " << cimage.spectrum() << endl;
-        return 1;
-      }
-      width = cimage.width();
-      height = cimage.height();
-      image.resize( cimage.size() );
-
-      // CImg holds the image internally in a different order, so we need to reorder it here
-      int i = 0;
-      for(int y = 0; y < cimage.height(); y++)
-      {
-        for(int x = 0; x < cimage.width(); x++)
-        {
-          for(int c = 0; c < cimage.spectrum(); c++)
-		  {
-            image[i] = cimage(x, y, 0, c);
-            i++;
-		  }
-		}
-	  }
-    }
-  }
-  catch(cimg_library::CImgException &e)
-  {
-    std::cerr << "Couldn't read image " << file.c_str() << std::endl;
-	return 0;
-  }
-
-  return 1;
+  // One reader for every format: a JPEG is the usual case.
+  return readAnyImage(file, image, width, height, fast);
 }
 
 void Cimage::writeJpegImage(const std::string filename,
 			    const std::vector<unsigned char>& buffer,
 			    const int width, const int height, const int flip) {
+  // The quality stays at 100, as libjpeg wrote it before; stb uses the same 1..100 scale.
   const int quality = 100;
 
-  struct jpeg_compress_struct cinfo;
-  struct jpeg_error_mgr jerr;
-  /* More stuff */
-  FILE * outfile;		/* target file */
-  JSAMPROW row_pointer[1];	/* pointer to JSAMPLE row[s] */
-  int row_stride;		/* physical row width in image buffer */
+  // stb writes the rows in the order they come, so the picture is turned over when the caller
+  // asks for it. The setting stays for the next call, so it is set at every call.
+  stbi_flip_vertically_on_write(flip ? 1 : 0);
 
-  cinfo.err = jpeg_std_error(&jerr);
-  jpeg_create_compress(&cinfo);
-
-  if ((outfile = fopen(filename.c_str(), "wb")) == NULL) {
-    fprintf(stderr, "can't open %s\n", filename.c_str());
-    exit(1);
-  }
-  jpeg_stdio_dest(&cinfo, outfile);
-
-  cinfo.image_width = width;
-  cinfo.image_height = height;
-  cinfo.input_components = 3;
-  cinfo.in_color_space = JCS_RGB;
-  jpeg_set_defaults(&cinfo);
-  jpeg_set_quality(&cinfo, quality, TRUE /* limit to baseline-JPEG values */);
-
-  jpeg_start_compress(&cinfo, TRUE);
-
-  row_stride = width * 3;	/* JSAMPLEs per row in image_buffer */
-
-  while (cinfo.next_scanline < cinfo.image_height) {
-    if (flip)
-      row_pointer[0] = (JSAMPROW)& buffer[(cinfo.image_height - 1 - cinfo.next_scanline) * row_stride];
-    else
-      row_pointer[0] = (JSAMPROW)& buffer[cinfo.next_scanline * row_stride];
-    (void) jpeg_write_scanlines(&cinfo, row_pointer, 1);
-
-  }
-
-  jpeg_finish_compress(&cinfo);
-  fclose(outfile);
-
-  jpeg_destroy_compress(&cinfo);
+  if (!stbi_write_jpg(filename.c_str(), width, height, 3, buffer.data(), quality))
+    std::cerr << "Cannot write to a file: " << filename << std::endl;
 }
 
 void Cimage::rgb2hs(const Vec3f& rgb, float& h, float& s) {

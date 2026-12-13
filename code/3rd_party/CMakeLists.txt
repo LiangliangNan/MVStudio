@@ -20,8 +20,8 @@ add_subdirectory(cminpack)
 add_subdirectory(nlopt)
 add_subdirectory(sba)
 
-# The dependencies of the upstream CMVS-PMVS sources.
-add_subdirectory(jpeg)
+# The dependencies of the upstream CMVS-PMVS sources. (The photos are read and written
+# with the stb headers instead of CImg and libjpeg.)
 add_subdirectory(cmvs-pmvs)
 add_subdirectory(SiftGPU)
 
