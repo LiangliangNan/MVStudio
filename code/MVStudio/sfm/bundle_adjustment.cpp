@@ -47,10 +47,9 @@
 /* A projection matrix is accepted only if RANSAC finds more inliers than this. */
 #define MIN_INLIERS_EST_PROJECTION	6 /* 7 */ /* 30 */ /* This constant needs adjustment */
 
-/* The pose of a new camera keeps the principal point of its projection matrix
- * only when that point lies inside the image, that is, within this fraction of
- * the image size from the centre. A point outside the image is impossible for a
- * real lens: the sheared pose then holds the offset instead. */
+/* A new camera is accepted only when the principal point of its projection
+ * matrix lies inside the image, that is, within this fraction of the image size
+ * from the centre. A point outside the image is impossible for a real lens. */
 #define MAX_PRINCIPAL_POINT_SHIFT	0.5
 
 
@@ -1476,8 +1475,7 @@ namespace sfm {
 
 		/* Test every pair. A point behind the camera makes the projection
 		 * meaningless, so those points are counted separately. */
-		auto verify_pose = [&](double *Rcand, double *Kcand, double *tcand,
-			bool report) -> bool {
+		auto verify_pose = [&](double *Rcand, double *Kcand, double *tcand) -> bool {
 			double Rigid[12] =
 			{ Rcand[0], Rcand[1], Rcand[2], tcand[0],
 			Rcand[3], Rcand[4], Rcand[5], tcand[1],
@@ -1506,15 +1504,10 @@ namespace sfm {
 				if (diff < proj_estimation_threshold)
 					inliers.push_back(j);
 
-				if (diff < proj_estimation_threshold_weak) {
+				if (diff < proj_estimation_threshold_weak)
 					inliers_weak.push_back(j);
-				}
-				else {
-					if (report)
-						printf("[FindAndVerifyCamera] Removing point [%d] "
-							"(reproj. error = %0.3f)\n", idxs_solve[j], diff);
+				else
 					outliers.push_back(j);
-				}
 
 				// EDIT!!!
 				if (q[2] > 0.0)
@@ -1522,9 +1515,8 @@ namespace sfm {
 			}
 
 			if (num_behind >= 0.9 * num_points) {
-				if (report)
-					printf("[FindAndVerifyCamera] Error: camera is pointing "
-						"away from scene\n");
+				printf("[FindAndVerifyCamera] Error: camera is pointing "
+					"away from scene\n");
 				return false;
 			}
 
@@ -1541,68 +1533,39 @@ namespace sfm {
 		 * So the pose of the exact decomposition is used when the estimated
 		 * principal point lies inside the image. The refinement then starts from
 		 * a real rotation, and the offset that the camera drops is one that a real
-		 * lens can have. An offset outside the image is impossible: the sheared
-		 * pose is kept in that case. */
+		 * lens can have. An offset outside the image is impossible: the camera is
+		 * rejected in that case. */
 		const double cx = Kinit[2] / Kinit[8];
 		const double cy = Kinit[5] / Kinit[8];
 		const double max_shift_x = MAX_PRINCIPAL_POINT_SHIFT * (double)image_width;
 		const double max_shift_y = MAX_PRINCIPAL_POINT_SHIFT * (double)image_height;
 
-		/* The exact decomposition of P: a rotation, and the principal point in
-		 * K. It projects the pairs in the same way as P does. */
+				printf("[FindAndVerifyCamera] Principal point (%.1f, %.1f) px, "
+			"image %dx%d\n", cx, cy, image_width, image_height);
+		fflush(stdout);
+
+		/* An offset outside the image is impossible for a real lens, so the
+		 * projection matrix is wrong and the image is not added. The earlier code
+		 * kept such a pose with sheared rows: the projection looked right, but the
+		 * focal length of the refinement grew without limit and the dense step then
+		 * produced no points. */
+		if (fabs(cx) > max_shift_x || fabs(cy) > max_shift_y) {
+			printf("[FindAndVerifyCamera] Error: the principal point is "
+				"outside the image\n");
+			return false;
+		}
+
+		/* The exact decomposition of P: a rotation, and the principal point in K.
+		 * It projects the pairs in the same way as P does. */
 		double Korth[9], Rorth[9], torth[3];
 		memcpy(Korth, Kinit, sizeof(double) * 9);
 		memcpy(Rorth, Rinit, sizeof(double) * 9);
 		memcpy(torth, tinit, sizeof(double) * 3);
 
-		/* The sheared pose: P divided by the diagonal of K. Its projection is the
-		 * same, but its rows are not orthonormal, so it holds the offset of the
-		 * principal point as a shear. */
-		double Kshear[9] = { Kinit[0], 0.0, 0.0,
-			0.0, Kinit[4], 0.0,
-			0.0, 0.0, 1.0 };
-		double Rshear[9], tshear[3];
-		{
-			double Kshear_inv[9], Ps[12];
-			matrix_invert(3, Kshear, Kshear_inv);
-			matrix_product(3, 3, 3, 4, Kshear_inv, P, Ps);
-			Rshear[0] = Ps[0]; Rshear[1] = Ps[1]; Rshear[2] = Ps[2];
-			Rshear[3] = Ps[4]; Rshear[4] = Ps[5]; Rshear[5] = Ps[6];
-			Rshear[6] = Ps[8]; Rshear[7] = Ps[9]; Rshear[8] = Ps[10];
-			tshear[0] = Ps[3]; tshear[1] = Ps[7]; tshear[2] = Ps[11];
-		}
-
-		const bool small_shift =
-			fabs(cx) <= max_shift_x && fabs(cy) <= max_shift_y;
-
-		printf("[FindAndVerifyCamera] Principal point (%.1f, %.1f) px, "
-			"image %dx%d: %s pose\n",
-			cx, cy, image_width, image_height,
-			small_shift ? "rotation" : "sheared");
-		fflush(stdout);
-
-		bool pose_ok = false;
-		if (small_shift && matrix_determinant3(Rorth) > 0.0) {
-			pose_ok = verify_pose(Rorth, Korth, torth, false);
-			if (pose_ok) {
-				memcpy(Kinit, Korth, sizeof(double) * 9);
-				memcpy(Rinit, Rorth, sizeof(double) * 9);
-				memcpy(tinit, torth, sizeof(double) * 3);
-			}
-		}
-
-		if (!pose_ok) {
-			inliers.clear();
-			inliers_weak.clear();
-			outliers.clear();
-
-			memcpy(Kinit, Kshear, sizeof(double) * 9);
-			memcpy(Rinit, Rshear, sizeof(double) * 9);
-			memcpy(tinit, tshear, sizeof(double) * 3);
-
-			pose_ok = verify_pose(Rinit, Kinit, tinit, true);
-			if (!pose_ok)
-				return false;
+		if (!verify_pose(Rorth, Korth, torth)) {
+			printf("[FindAndVerifyCamera] Error: the pose of the camera is "
+				"rejected\n");
+			return false;
 		}
 
 		memcpy(K, Kinit, sizeof(double) * 9);
