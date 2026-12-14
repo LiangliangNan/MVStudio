@@ -223,6 +223,9 @@ namespace sfm {
 	 * points_solve: the 3D points. projs_solve: their observed positions in the new
 	 * image. idxs_solve: the key index of each point.
 	 * K, R, t: in and out; the intrinsic matrix and the pose.
+	 * image_width, image_height: the size of the image in pixels. The pose with
+	 *   the estimated principal point is used only when that point is close to the
+	 *   centre of the image (see find_and_verify_camera() in the .cpp file).
 	 * proj_estimation_threshold: inlier distance in pixels for the first test.
 	 * proj_estimation_threshold_weak: larger distance for the weak inlier set.
 	 * inliers, inliers_weak, outliers: output index lists.
@@ -233,6 +236,7 @@ namespace sfm {
 	bool find_and_verify_camera(int num_points, easy3d::dvec3 *points_solve, easy3d::dvec2 *projs_solve,
 		int *idxs_solve,
 		double *K, double *R, double *t,
+		int image_width, int image_height,
 		double proj_estimation_threshold,
 		double proj_estimation_threshold_weak,
 		std::vector<int> &inliers,

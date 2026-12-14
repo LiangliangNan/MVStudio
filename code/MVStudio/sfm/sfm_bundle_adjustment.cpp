@@ -1835,6 +1835,7 @@ namespace sfm {
 		bool success =
 			find_and_verify_camera(num_pts_solve, points_solve, projs_solve,
 			idxs_solve, Kinit, Rinit, tinit,
+			data.width(), data.height(),
 			option_.projection_estimation_threshold,
 			16.0 * option_.projection_estimation_threshold, /*4.0*/
 			inliers, inliers_weak, outliers);

@@ -47,6 +47,12 @@
 /* A projection matrix is accepted only if RANSAC finds more inliers than this. */
 #define MIN_INLIERS_EST_PROJECTION	6 /* 7 */ /* 30 */ /* This constant needs adjustment */
 
+/* The pose of a new camera keeps the principal point of its projection matrix
+ * only when that point lies inside the image, that is, within this fraction of
+ * the image size from the centre. A point outside the image is impossible for a
+ * real lens: the sheared pose then holds the offset instead. */
+#define MAX_PRINCIPAL_POINT_SHIFT	0.5
+
 
 
 namespace sfm {
@@ -1272,6 +1278,66 @@ namespace sfm {
 	}
 
 
+	/* Split a 3x3 matrix A into K * R, with K upper triangular and R with
+	 * orthonormal rows (a rotation, up to the overall sign).
+	 *
+	 * A  3x3 matrix, row-major, input
+	 * K  3x3 upper triangular matrix, output
+	 * R  3x3 matrix with orthonormal rows, output
+	 *
+	 * The rows are orthogonalised from the last to the first, so A = K * R holds.
+	 * The projection of A is the projection of K * R; the offset of the principal
+	 * point is then K[2] / K[8] on x and K[5] / K[8] on y, in pixels. */
+	static void rq3_upper(const double *A, double *K, double *R) {
+		double r2[3] = { A[6], A[7], A[8] };
+		double k22 = sqrt(r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2]);
+		if (k22 < 1.0e-12)
+			k22 = 1.0e-12;
+		for (int i = 0; i < 3; ++i)
+			r2[i] /= k22;
+
+		const double k12 = A[3] * r2[0] + A[4] * r2[1] + A[5] * r2[2];
+		double r1[3] = { A[3] - k12 * r2[0], A[4] - k12 * r2[1], A[5] - k12 * r2[2] };
+		double k11 = sqrt(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]);
+		if (k11 < 1.0e-12)
+			k11 = 1.0e-12;
+		for (int i = 0; i < 3; ++i)
+			r1[i] /= k11;
+
+		const double k02 = A[0] * r2[0] + A[1] * r2[1] + A[2] * r2[2];
+		double a0[3] = { A[0] - k02 * r2[0], A[1] - k02 * r2[1], A[2] - k02 * r2[2] };
+		const double k01 = a0[0] * r1[0] + a0[1] * r1[1] + a0[2] * r1[2];
+		double r0[3] = { a0[0] - k01 * r1[0], a0[1] - k01 * r1[1], a0[2] - k01 * r1[2] };
+		double k00 = sqrt(r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2]);
+		if (k00 < 1.0e-12)
+			k00 = 1.0e-12;
+		for (int i = 0; i < 3; ++i)
+			r0[i] /= k00;
+
+		K[0] = k00; K[1] = k01; K[2] = k02;
+		K[3] = 0.0; K[4] = k11; K[5] = k12;
+		K[6] = 0.0; K[7] = 0.0; K[8] = k22;
+
+		memcpy(R + 0, r0, sizeof(double) * 3);
+		memcpy(R + 3, r1, sizeof(double) * 3);
+		memcpy(R + 6, r2, sizeof(double) * 3);
+
+		/* The rows above are orthonormal, but the matrix can be a reflection.
+		 * Negate the last row of R and the last column of K: the product K * R
+		 * does not change, and R becomes a rotation. K[8] is then negative, so
+		 * fix_intrinsics() flips the signs in the usual way. */
+		const double det = matrix_determinant3(R);
+		if (det < 0.0) {
+			for (int i = 0; i < 3; ++i) {
+				R[6 + i] = -R[6 + i];
+			}
+			K[2] = -K[2];
+			K[5] = -K[5];
+			K[8] = -K[8];
+		}
+	}
+
+
 	/* Force the intrinsics to have a positive focal length, and recompute the pose
 	 * from the projection matrix and the corrected intrinsics.
 	 *
@@ -1333,42 +1399,6 @@ namespace sfm {
 
 
 
-	/* Median reprojection error of a camera over the given pairs, in pixels.
-	 *
-	 * The projection is the one that find_and_verify_camera() uses for its
-	 * inlier test, so two candidate rotations can be compared directly. */
-	static double median_reprojection_error(int num_points,
-		easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		double *K, double *R, double *t)
-	{
-		if (num_points <= 0)
-			return 1.0e10;
-
-		double Rigid[12] =
-		{ R[0], R[1], R[2], t[0],
-		R[3], R[4], R[5], t[1],
-		R[6], R[7], R[8], t[2] };
-
-		std::vector<double> errors;
-		errors.reserve(num_points);
-
-		for (int i = 0; i < num_points; ++i) {
-			double p[4] = { points[i].x, points[i].y, points[i].z, 1.0 };
-			double q[3], q2[3];
-			matrix_product(3, 4, 4, 1, Rigid, p, q);
-			matrix_product331(K, q, q2);
-
-			const double u = -q2[0] / q2[2];
-			const double v = -q2[1] / q2[2];
-			errors.push_back(std::sqrt((u - projs[i].x) * (u - projs[i].x) +
-				(v - projs[i].y) * (v - projs[i].y)));
-		}
-
-		std::nth_element(errors.begin(), errors.begin() + errors.size() / 2, errors.end());
-		return errors[errors.size() / 2];
-	}
-
-
 	/* Find the camera of an image from its 2D-3D pairs and check the result.
 	 *
 	 * A 3x4 projection matrix is first found by RANSAC (find_projection_3x4_ransac)
@@ -1389,6 +1419,7 @@ namespace sfm {
 	bool find_and_verify_camera(int num_points, easy3d::dvec3 *points_solve, easy3d::dvec2 *projs_solve,
 		int *idxs_solve,
 		double *K, double *R, double *t,
+		int image_width, int image_height,
 		double proj_estimation_threshold,
 		double proj_estimation_threshold_weak,
 		std::vector<int> &inliers,
@@ -1425,7 +1456,9 @@ namespace sfm {
 		memcpy(KRinit + 3, P + 4, 3 * sizeof(double));
 		memcpy(KRinit + 6, P + 8, 3 * sizeof(double));
 
-		dgerqf_driver(3, 3, KRinit, Kinit, Rinit);
+		/* K keeps the principal point of the projection matrix in K[2] and K[5].
+		 * R has orthonormal rows, so it is a rotation up to the overall sign. */
+		rq3_upper(KRinit, Kinit, Rinit);
 
 		/* We want our intrinsics to have a certain form */
 		fix_intrinsics(P, Kinit, Rinit, tinit);
@@ -1443,11 +1476,12 @@ namespace sfm {
 
 		/* Test every pair. A point behind the camera makes the projection
 		 * meaningless, so those points are counted separately. */
-		auto verify_pose = [&](const double *Rcand, bool report) -> bool {
+		auto verify_pose = [&](double *Rcand, double *Kcand, double *tcand,
+			bool report) -> bool {
 			double Rigid[12] =
-			{ Rcand[0], Rcand[1], Rcand[2], tinit[0],
-			Rcand[3], Rcand[4], Rcand[5], tinit[1],
-			Rcand[6], Rcand[7], Rcand[8], tinit[2] };
+			{ Rcand[0], Rcand[1], Rcand[2], tcand[0],
+			Rcand[3], Rcand[4], Rcand[5], tcand[1],
+			Rcand[6], Rcand[7], Rcand[8], tcand[2] };
 
 			int num_behind = 0;
 			for (int j = 0; j < num_points; j++) {
@@ -1458,7 +1492,7 @@ namespace sfm {
 				double q[3], q2[3];
 
 				matrix_product(3, 4, 4, 1, Rigid, p, q);
-				matrix_product331(Kinit, q, q2);
+				matrix_product331(Kcand, q, q2);
 
 				double pimg[2] = { -q2[0] / q2[2], -q2[1] / q2[2] };
 				double diff =
@@ -1497,44 +1531,76 @@ namespace sfm {
 			return true;
 		};
 
-		/* fix_intrinsics() rebuilds the rotation as K^-1 * P. That product is not a
-		 * rotation when the estimated principal point of the projection matrix is
-		 * not the center of the image: the rows are then stretched by up to a few
-		 * percent. A camera whose rotation is not rigid projects points with a
-		 * shear, and the solver answers with a focal length that is far too long.
+		/* K is upper triangular, so K[2] and K[5] are the principal point that the
+		 * projection matrix needs, in pixels. The pairs were measured with the
+		 * origin at the image centre, so the principal point of a normal camera is
+		 * close to zero. A rotation cannot hold an off-centre principal point: the
+		 * offset then shows up as a shear of the rows of R, and a camera with
+		 * sheared rows projects with a focal length that is far too long.
 		 *
-		 * The nearest rotation is tried first, because the refinement then starts
-		 * from a real camera. A large principal point offset, as in a cropped
-		 * image, makes that pose worse at the border: the check rejects it, and
-		 * the sheared pose of the projection matrix is used as before. */
+		 * So the pose of the exact decomposition is used when the estimated
+		 * principal point lies inside the image. The refinement then starts from
+		 * a real rotation, and the offset that the camera drops is one that a real
+		 * lens can have. An offset outside the image is impossible: the sheared
+		 * pose is kept in that case. */
+		const double cx = Kinit[2] / Kinit[8];
+		const double cy = Kinit[5] / Kinit[8];
+		const double max_shift_x = MAX_PRINCIPAL_POINT_SHIFT * (double)image_width;
+		const double max_shift_y = MAX_PRINCIPAL_POINT_SHIFT * (double)image_height;
+
+		/* The exact decomposition of P: a rotation, and the principal point in
+		 * K. It projects the pairs in the same way as P does. */
+		double Korth[9], Rorth[9], torth[3];
+		memcpy(Korth, Kinit, sizeof(double) * 9);
+		memcpy(Rorth, Rinit, sizeof(double) * 9);
+		memcpy(torth, tinit, sizeof(double) * 3);
+
+		/* The sheared pose: P divided by the diagonal of K. Its projection is the
+		 * same, but its rows are not orthonormal, so it holds the offset of the
+		 * principal point as a shear. */
+		double Kshear[9] = { Kinit[0], 0.0, 0.0,
+			0.0, Kinit[4], 0.0,
+			0.0, 0.0, 1.0 };
+		double Rshear[9], tshear[3];
+		{
+			double Kshear_inv[9], Ps[12];
+			matrix_invert(3, Kshear, Kshear_inv);
+			matrix_product(3, 3, 3, 4, Kshear_inv, P, Ps);
+			Rshear[0] = Ps[0]; Rshear[1] = Ps[1]; Rshear[2] = Ps[2];
+			Rshear[3] = Ps[4]; Rshear[4] = Ps[5]; Rshear[5] = Ps[6];
+			Rshear[6] = Ps[8]; Rshear[7] = Ps[9]; Rshear[8] = Ps[10];
+			tshear[0] = Ps[3]; tshear[1] = Ps[7]; tshear[2] = Ps[11];
+		}
+
+		const bool small_shift =
+			fabs(cx) <= max_shift_x && fabs(cy) <= max_shift_y;
+
+		printf("[FindAndVerifyCamera] Principal point (%.1f, %.1f) px, "
+			"image %dx%d: %s pose\n",
+			cx, cy, image_width, image_height,
+			small_shift ? "rotation" : "sheared");
+		fflush(stdout);
+
 		bool pose_ok = false;
-		if (matrix_determinant3(Rinit) > 0.0) {
-			double Rshear[9], Rorth[9], S[9];
-			memcpy(Rshear, Rinit, sizeof(double) * 9);
-			matrix_polar_decomposition(3, Rinit, Rorth, S);
-
-			/* A rigid pose that fits the pairs badly means that the principal point
-			 * of the estimated matrix is far from the center of the image (a cropped
-			 * image, for example). Keep the sheared pose in that case. */
-			const double e_rigid = median_reprojection_error(num_points,
-				points_solve, projs_solve, Kinit, Rorth, tinit);
-
-			if (e_rigid <= 100.0) {
-				pose_ok = verify_pose(Rorth, false);
-				if (pose_ok)
-					memcpy(Rinit, Rorth, sizeof(double) * 9);
-			}
-
-			if (!pose_ok) {
-				memcpy(Rinit, Rshear, sizeof(double) * 9);
-				inliers.clear();
-				inliers_weak.clear();
-				outliers.clear();
+		if (small_shift && matrix_determinant3(Rorth) > 0.0) {
+			pose_ok = verify_pose(Rorth, Korth, torth, false);
+			if (pose_ok) {
+				memcpy(Kinit, Korth, sizeof(double) * 9);
+				memcpy(Rinit, Rorth, sizeof(double) * 9);
+				memcpy(tinit, torth, sizeof(double) * 3);
 			}
 		}
 
 		if (!pose_ok) {
-			pose_ok = verify_pose(Rinit, true);
+			inliers.clear();
+			inliers_weak.clear();
+			outliers.clear();
+
+			memcpy(Kinit, Kshear, sizeof(double) * 9);
+			memcpy(Rinit, Rshear, sizeof(double) * 9);
+			memcpy(tinit, tshear, sizeof(double) * 3);
+
+			pose_ok = verify_pose(Rinit, Kinit, tinit, true);
 			if (!pose_ok)
 				return false;
 		}
