@@ -96,6 +96,10 @@ public:
 	std::string  pmvs_visualize_dir;    // <project>/pmvs/visualize
 	std::string  pmvs_vis_data_file;    // <project>/pmvs/vis.dat
 	std::string  pmvs_option_file;      // <project>/pmvs/pmvs_options.txt
+	// false: the dense step works at full resolution (the default).
+	// true: it works at half resolution, which is about four times faster and gives
+	// coarser points (the 'level 1' setting of PMVS).
+	bool         pmvs_half_resolution = false;
 
 private:
 	// Build every path from project_dir, and create the folders that are missing.

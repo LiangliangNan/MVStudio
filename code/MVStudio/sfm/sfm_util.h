@@ -39,13 +39,16 @@ namespace sfm {
 	void read_list_file(const std::string& list_file, std::vector<std::string> &files);
 
 
+	// Write the inputs of PMVS. 'half_resolution' sets the working resolution: PMVS then
+	// reconstructs at half the resolution of the images, which is about four times faster.
 	void write_pmvs(const std::string& pmvs_path,
 		const std::string& txt_path,
 		const std::string& list_file,
 		const std::string& bundle_file,
 		const std::string& pmvs_option_file,
 		std::vector<std::string> images,
-		std::vector<camera_params_t> &cameras
+		std::vector<camera_params_t> &cameras,
+		bool half_resolution
 		);
 
 	void write_vis_file(const std::string& vis_file,

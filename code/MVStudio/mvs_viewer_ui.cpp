@@ -224,6 +224,23 @@ void MvsViewer::draw_image_panel() {
         }
     }
     ImGui::EndChild();
+
+    // The dense step is the slow part of a reconstruction, so its resolution is a choice of
+    // the user. Half resolution is much faster and gives coarser points, so the default stays
+    // the full resolution. The setting is kept in the project file.
+    ImGui::Spacing();
+    bool half_resolution = project_ && project_->pmvs_half_resolution;
+    ImGui::BeginDisabled(project_ == nullptr);
+    if (ImGui::Checkbox("Dense at half resolution", &half_resolution)) {
+        project_->pmvs_half_resolution = half_resolution;
+        // Keep the choice in the project file, so the next run uses the same resolution.
+        if (!project_file_.empty() && easy3d::file_system::is_file(project_file_)
+            && !project_->save(project_file_))
+            set_status("Saving the project failed");
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Faster, but the points are coarser");
 }
 
 

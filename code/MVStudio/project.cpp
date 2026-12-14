@@ -17,6 +17,12 @@
  * The two header lines give the folder of the images and the number of image lines.
  * Each image line has the full path of the image and its ignored flag (0 or 1).
  * One or more spaces separate the fields.
+ *
+ * The last line gives the resolution of the dense step:
+ *
+ *   [DenseHalfResolution]: 0
+ *
+ * The line is missing in the files of older versions; they keep the full resolution.
  */
 
 
@@ -259,6 +265,17 @@ bool Project::load(const std::string& file) {
 			images[i].ignored = false;
 	}
 
+	// The resolution of the dense step. The line is missing in older project files,
+	// which keep the full resolution.
+	pmvs_half_resolution = false;
+	if (input >> dummy) {
+		if (dummy == "[DenseHalfResolution]:") {
+			int half = 0;
+			input >> half;
+			pmvs_half_resolution = (half != 0);
+		}
+	}
+
 	// Build the paths of the folders, and create the folders that are missing.
 	initialize();
 
@@ -281,6 +298,8 @@ bool Project::save(const std::string& file) const {
 	for (std::size_t i = 0; i < images.size(); ++i) {
 		output << "     " << images[i].file << "     " << images[i].ignored << std::endl;
 	}
+
+	output << std::endl << "[DenseHalfResolution]: " << (pmvs_half_resolution ? 1 : 0) << std::endl;
 
 	return true;
 }

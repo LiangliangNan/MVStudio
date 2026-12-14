@@ -236,7 +236,8 @@ namespace sfm {
 		const std::string& bundle_file,
 		const std::string& pmvs_option_file,
 		std::vector<std::string> images,
-		std::vector<camera_params_t> &cameras)
+		std::vector<camera_params_t> &cameras,
+		bool half_resolution)
 	{
 		int num_cameras = (int)cameras.size();
 		int count = 0;
@@ -293,7 +294,8 @@ namespace sfm {
 		// write the options file
 		std::ofstream output(pmvs_option_file.c_str());
 		if (!output.fail()) {
-			output << "level 0" << std::endl
+			// Level 0 works at the resolution of the images, level 1 at half of it.
+			output << (half_resolution ? "level 1" : "level 0") << std::endl
 				<< "csize 2" << std::endl
 				<< "threshold 0.5" << std::endl
 				<< "wsize 7" << std::endl

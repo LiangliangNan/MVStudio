@@ -290,13 +290,25 @@ MvsViewer::MvsViewer()
         // Image matching runs in a hidden window, because SiftGPU needs another OpenGL
         // context. Draw the main window in its own context, then give the hidden window its
         // context back, so the work can continue.
+
+        // A running step changes the cloud: the sparse step adds its points round by round.
+        // Rebuild the model before the frame, so the new points are in the picture at once.
+        const auto show_new_points = [this] {
+            if (!point_cloud_)
+                return;
+            if (!point_cloud_model_ || point_cloud_model_->n_vertices() != point_cloud_->n_vertices())
+                update_point_model();
+        };
+
         GLFWwindow* current = glfwGetCurrentContext();
         if (current == window_) {
+            show_new_points();
             pump_frame();
             return;
         }
 
         glfwMakeContextCurrent(window_);
+        show_new_points();
         pump_frame();
         glfwMakeContextCurrent(current);
     });
