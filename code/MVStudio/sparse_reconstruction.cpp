@@ -20,7 +20,8 @@ SparseReconstruction::~SparseReconstruction() {
 // Check that the previous step left its files, then run the SfM.
 // The three checks are: a valid project, the image list and the match table, and one
 // .key file for every image that is not ignored.
-bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */) {
+bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */,
+	const std::function<void(const std::string&, const sfm::camera_params_t&)>& on_first_view /* = nullptr */) {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
 		return false;
@@ -47,7 +48,7 @@ bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */) {
 	}
 
 	easy3d::StopWatch w;
-	run_sfm(pset);
+	run_sfm(pset, on_first_view);
 
 	return true;
 }
@@ -56,7 +57,8 @@ bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */) {
 
 // Copy the paths of the project into the options of the SfM library, then run it.
 // The library reads the keys and the matches, and writes the bundle file.
-void SparseReconstruction::run_sfm(easy3d::PointCloud* pset) {
+void SparseReconstruction::run_sfm(easy3d::PointCloud* pset,
+	const std::function<void(const std::string&, const sfm::camera_params_t&)>& on_first_view) {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "sparse reconstruction skipped: the project is not valid" << std::endl;
 		return;
@@ -80,6 +82,9 @@ void SparseReconstruction::run_sfm(easy3d::PointCloud* pset) {
 	option.constrain_focal = true;        // but keep it close to the value of the list file
 	option.constrain_focal_weight = 0.0001;   // the weight of that pull, from the Bundler README
 	option.estimate_distortion = true;    // two radial terms per camera
+
+	// A viewer moves its view to the camera of an image as soon as the first points exist.
+	option.first_view = on_first_view;
 
 	sfm::SfM s(option);
 	s.apply(pset);

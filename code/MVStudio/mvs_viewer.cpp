@@ -253,7 +253,6 @@ MvsViewer::MvsViewer()
     , project_(nullptr)
     , working_directory_(".")
     , selected_image_(-1)
-    , view_image_(-1)
     , matching_done_(false)
     , sparse_done_(false)
     , point_cloud_model_(nullptr)
@@ -865,8 +864,8 @@ void MvsViewer::image_matching() {
 }
 
 
-// Queues the sparse step. It fills the point cloud with the triangulated points, then the
-// cameras of the bundle file are read and the scene is rebuilt and fitted.
+// Queues the sparse step. The view follows the first camera that sees points, and the
+// remaining rounds of the step add cameras and points without moving it.
 void MvsViewer::sparse_reconstruction() {
     if (!project_) {
         LOG(WARNING) << "empty project" << std::endl;
@@ -879,21 +878,26 @@ void MvsViewer::sparse_reconstruction() {
 
         sparse_done_ = false;
 
+        // The cameras of an earlier run are not the result of this run, so the scene starts
+        // without them. The first camera of the run arrives from the SfM below.
+        image_cameras_.assign(project_->images.size(), ImageCamera());
+
+        bool viewed = false;
         SparseReconstruction sparse(project_);
-        sparse.apply(point_cloud_.get());
+        sparse.apply(point_cloud_.get(),
+            [this, &viewed](const std::string& file, const sfm::camera_params_t& camera) {
+                viewed = show_first_view(file, camera);
+            });
 
         // The step is done only when it wrote the bundle file.
         sparse_done_ = can_dense();
 
+        // The cameras and the points of the whole run. The view stays where the first points
+        // put it; only a run without points fits the scene to the cloud.
         load_image_cameras();
         update_point_model();
-
-        // The view follows the image that sees the most points, so the user sees the sparse
-        // result from a camera that the reconstruction supports. fit_screen() comes first: it
-        // sets the scene bounds that the camera needs. Without a camera the cloud is fitted.
-        fit_screen();
-        if (view_image_ >= 0)
-            view_from_image(view_image_);
+        if (!viewed)
+            fit_screen();
     };
 }
 
@@ -924,6 +928,51 @@ void MvsViewer::dense_reconstruction() {
 // ---------------------------------------------------------------------------------------------
 
 
+// Computes the bounds of the scene from the body of the cloud and the camera centers.
+// A reconstruction can hold a few points far away from the rest, for example a point that two
+// images with a short baseline triangulated badly. The bounding box of the cloud includes such
+// a point, the view then fits a huge scene, and the result is that the points look like a dot
+// and all the camera wireframes squeeze together at one spot. So the bounds keep the points
+// within three times the median distance to the median point, and always the camera centers.
+void MvsViewer::update_scene_box() {
+    scene_box_.clear();
+    if (!point_cloud_ || point_cloud_->n_vertices() == 0)
+        return;
+
+    const std::vector<easy3d::vec3>& pts = point_cloud_->points();
+
+    // The median point is a robust center: a far point does not move it.
+    easy3d::vec3 center(0.0f);
+    std::vector<float> values(pts.size());
+    for (int axis = 0; axis < 3; ++axis) {
+        for (std::size_t i = 0; i < pts.size(); ++i)
+            values[i] = pts[i][axis];
+        const auto mid = values.begin() + values.size() / 2;
+        std::nth_element(values.begin(), mid, values.end());
+        center[axis] = *mid;
+    }
+
+    // The median distance says how far the body of the cloud reaches.
+    std::vector<float> distances(pts.size());
+    for (std::size_t i = 0; i < pts.size(); ++i)
+        distances[i] = easy3d::length(pts[i] - center);
+    const auto mid = distances.begin() + distances.size() / 2;
+    std::nth_element(distances.begin(), mid, distances.end());
+    const float limit = 3.0f * *mid;
+
+    for (const easy3d::vec3& p : pts) {
+        if (easy3d::length(p - center) <= limit)
+            scene_box_.add_point(p);
+    }
+
+    // The cameras belong to the scene too, even where the cloud is thin.
+    for (const ImageCamera& camera : image_cameras_) {
+        if (camera.valid)
+            scene_box_.add_point(-easy3d::transpose(camera.R) * camera.t);
+    }
+}
+
+
 // Rebuilds the model that the viewer draws: one drawable for the points, plus the camera
 // wireframes. The old model is deleted first.
 // The model copies the positions, so the point cloud of the project stays the owner of the
@@ -935,6 +984,7 @@ void MvsViewer::update_point_model() {
     }
 
     if (!point_cloud_ || point_cloud_->n_vertices() == 0) {
+        scene_box_.clear();
         update();
         return;
     }
@@ -959,6 +1009,7 @@ void MvsViewer::update_point_model() {
 
     point_cloud_model_ = model;
     add_model(model);
+    update_scene_box();
     update_cameras();
     update();
 }
@@ -967,10 +1018,15 @@ void MvsViewer::update_point_model() {
 // Moves the camera so that the whole cloud fills the window. It does nothing when no model is
 // shown.
 void MvsViewer::fit_screen() {
-    if (point_cloud_model_) {
-        Viewer::fit_screen(point_cloud_model_);
-        update();
-    }
+    if (!point_cloud_model_)
+        return;
+
+    // The bounds of the scene leave the far points out: a fit on the whole bounding box of
+    // the cloud hides a reconstruction that has a single bad point. update_point_model()
+    // computes the bounds, so they exist here whenever a model is shown.
+    camera_->setSceneBoundingBox(scene_box_.min(), scene_box_.max());
+    camera_->showEntireScene();
+    update();
 }
 
 
@@ -1000,8 +1056,8 @@ void MvsViewer::view_from_image(int index) {
     // The pivot point sits on the view axis, at the depth of the cloud. A rotation and the
     // wheel then keep this view in the middle of the window.
     float distance = 0.0f;
-    if (point_cloud_model_)
-        distance = easy3d::dot(point_cloud_model_->bounding_box().center() - center, direction);
+    if (scene_box_.initialized())
+        distance = easy3d::dot(scene_box_.center() - center, direction);
     if (distance <= 0.0f)
         distance = camera_->sceneRadius() > 0.0f ? camera_->sceneRadius() : 1.0f;
     camera_->setPivotPoint(center + distance * direction);
@@ -1009,6 +1065,71 @@ void MvsViewer::view_from_image(int index) {
     update();
 }
 
+
+
+// The row of the image list that holds the image with this file name, or -1. The bundle file
+// and the SfM store full paths; only the name decides, so a moved project still matches.
+int MvsViewer::image_row(const std::string& file) const {
+    if (!project_)
+        return -1;
+
+    const std::string name = easy3d::file_system::simple_name(file);
+    for (std::size_t i = 0; i < project_->images.size(); ++i) {
+        if (easy3d::file_system::simple_name(project_->images[i].file) == name)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+
+// Copies the pose and the intrinsics of one camera into the camera of an image row.
+// A camera with a zero focal length is the placeholder that the bundle file writes for an
+// image that the reconstruction did not place, so that row keeps no camera.
+bool MvsViewer::set_image_camera(int row, const sfm::camera_params_t& camera) {
+    if (!project_ || row < 0 || row >= static_cast<int>(image_cameras_.size()))
+        return false;
+
+    ImageCamera& image_camera = image_cameras_[row];
+    image_camera = ImageCamera();
+    if (camera.f == 0)
+        return false;
+
+    image_camera.valid = true;
+    image_camera.fx = image_camera.fy = static_cast<float>(camera.f);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            image_camera.R(r, c) = static_cast<float>(camera.R[3 * r + c]);
+    image_camera.t = easy3d::vec3(static_cast<float>(camera.t[0]),
+        static_cast<float>(camera.t[1]), static_cast<float>(camera.t[2]));
+
+    int width = 0, height = 0, channels = 0;
+    if (stbi_info(project_->images[row].file.c_str(), &width, &height, &channels) != 0) {
+        image_camera.width = width;
+        image_camera.height = height;
+    }
+    else {
+        image_camera.width = 640;
+        image_camera.height = 480;
+    }
+    image_camera.cx = 0.5f * image_camera.width;
+    image_camera.cy = 0.5f * image_camera.height;
+    return true;
+}
+
+
+// Moves the view to the camera of an image, the moment the sparse step has its first points.
+// The SfM calls it once, so the user watches the remaining rounds from that camera.
+bool MvsViewer::show_first_view(const std::string& image_file, const sfm::camera_params_t& camera) {
+    const int row = image_row(image_file);
+    if (row < 0 || !set_image_camera(row, camera))
+        return false;
+
+    // The model takes the first points and the wireframe of this camera; the view then takes
+    // the pose of the camera.
+    update_point_model();
+    view_from_image(row);
+    return true;
+}
 
 
 // Reads the pose and the intrinsics of every image from the bundle file of the sparse step.
@@ -1021,7 +1142,6 @@ void MvsViewer::view_from_image(int index) {
 // The image size is read from the header of the file, without decoding the pixels.
 void MvsViewer::load_image_cameras() {
     image_cameras_.clear();
-    view_image_ = -1;
     if (project_)
         image_cameras_.assign(project_->images.size(), ImageCamera());
 
@@ -1039,66 +1159,13 @@ void MvsViewer::load_image_cameras() {
     if (easy3d::file_system::is_file(project_->sfm_list_file))
         sfm::read_list_file(project_->sfm_list_file, files);
 
-    // The row of the image list that a camera of the bundle file belongs to.
-    std::vector<int> bundle_to_image(cameras.size(), -1);
-
     for (std::size_t i = 0; i < cameras.size(); ++i) {
-        int index = -1;
-        if (i < files.size()) {
-            const std::string name = easy3d::file_system::simple_name(files[i]);
-            for (std::size_t j = 0; j < project_->images.size(); ++j) {
-                if (easy3d::file_system::simple_name(project_->images[j].file) == name) {
-                    index = static_cast<int>(j);
-                    break;
-                }
-            }
-        }
+        // A camera belongs to the image with its name, or to the image of its row without one.
+        int index = i < files.size() ? image_row(files[i]) : -1;
         if (index < 0 && i < project_->images.size())
             index = static_cast<int>(i);
-        if (index < 0)
-            continue;
-        bundle_to_image[i] = index;
-
-        ImageCamera& camera = image_cameras_[index];
-        camera.valid = true;
-        camera.fx = camera.fy = static_cast<float>(cameras[i].f);
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 3; ++c)
-                camera.R(r, c) = static_cast<float>(cameras[i].R[3 * r + c]);
-        camera.t = easy3d::vec3(static_cast<float>(cameras[i].t[0]),
-            static_cast<float>(cameras[i].t[1]), static_cast<float>(cameras[i].t[2]));
-
-        int width = 0, height = 0, channels = 0;
-        if (stbi_info(project_->images[index].file.c_str(), &width, &height, &channels) != 0) {
-            camera.width = width;
-            camera.height = height;
-        }
-        else {
-            camera.width = 640;
-            camera.height = 480;
-        }
-        camera.cx = 0.5f * camera.width;
-        camera.cy = 0.5f * camera.height;
-    }
-
-    // The image that sees the most points is a view that the reconstruction supports, so the
-    // viewer takes its pose after the sparse step.
-    std::vector<int> num_views(cameras.size(), 0);
-    for (const sfm::point_t& point : points) {
-        for (const sfm::view_t& view : point.views) {
-            if (view.image >= 0 && view.image < static_cast<int>(num_views.size()))
-                ++num_views[view.image];
-        }
-    }
-
-    int best_count = -1;
-    for (std::size_t i = 0; i < cameras.size(); ++i) {
-        if (bundle_to_image[i] < 0 || !image_cameras_[bundle_to_image[i]].valid)
-            continue;
-        if (num_views[i] > best_count) {
-            best_count = num_views[i];
-            view_image_ = bundle_to_image[i];
-        }
+        if (index >= 0)
+            set_image_camera(index, cameras[i]);
     }
 }
 
@@ -1118,7 +1185,7 @@ void MvsViewer::update_cameras() {
         lines->set_default_color(easy3d::vec3(0.0f, 0.0f, 1.0f));
     }
 
-    const float diagonal = point_cloud_model_->bounding_box().diagonal();
+    const float diagonal = scene_box_.diagonal();
     const float scene_scale = diagonal > 1e-6f ? diagonal : 1.0f;
 
     // Collect camera centers first so the size can be based on their spacing as well as the
@@ -1212,6 +1279,7 @@ void MvsViewer::clear_point_cloud() {
         point_cloud_model_ = nullptr;
     }
     point_cloud_.reset();
+    scene_box_.clear();
     update();
 }
 

@@ -108,6 +108,18 @@ namespace sfm {
 			camera_params_t* cameras, easy3d::dvec3* points, easy3d::ivec3* colors,
 			std::vector<ImageKeyVector>& pt_views);
 
+		/* Fill the cloud of the viewer with the points that at least one camera sees. These are
+		 * the same points as in the bundle file: a point without views has no result. */
+		void fill_point_cloud(easy3d::PointCloud* pset,
+			int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
+			std::vector<ImageKeyVector>& pt_views);
+
+		/* Write the sparse points as a colored point cloud, with the same points as the
+		 * bundle file. It is the file that a viewer opens, next to the bundle file. */
+		void dump_sparse_points_ply(const std::string& filename,
+			int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
+			std::vector<ImageKeyVector>& pt_views);
+
 		/* Write points to a ply file */
 		/* Write the points as a colored point cloud, for inspection in a viewer. */
 		void dump_points_to_ply(const std::string& filename,

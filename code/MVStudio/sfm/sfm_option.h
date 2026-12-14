@@ -2,7 +2,10 @@
 #define _SFM_OPTION_H_
 
 
+#include <functional>
 #include <string>
+
+#include "camera.h"
 
 
 /* Settings of one SfM run.
@@ -120,9 +123,17 @@ struct SfmOption
 	 * threshold starts here and grows with the error of the model.
 	 * Default: 8.0. */
 	double	min_proj_error_threshold;
-	/* The largest outlier threshold of the bundle adjustment, in pixels. A point
+		/* The largest outlier threshold of the bundle adjustment, in pixels. A point
 	 * with a larger error is always dropped. Default: 16.0. */
-	double	max_proj_error_threshold;
+	double		max_proj_error_threshold;
+
+	/* The first view of a viewer.
+	 * Called once in every run, as soon as the first points exist: it gives the file of an
+	 * image and the camera that the reconstruction placed there. A viewer moves its view to
+	 * that camera and keeps it while the run adds more cameras and points.
+	 * Empty by default. */
+	std::function<void(const std::string& image_file, const sfm::camera_params_t& camera)> first_view;
+
 
 };
 

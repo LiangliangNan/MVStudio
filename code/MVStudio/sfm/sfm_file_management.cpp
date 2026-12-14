@@ -401,6 +401,51 @@ namespace sfm {
 	}
 
 
+	/* Write the sparse points to a PLY file, for a viewer.
+	 *
+	 * The file holds the same points as the bundle file: a point that no camera sees
+	 * has no result, so it is not written. Each point is a position and a colour in
+	 * the range 0..255. The header is ASCII, and the values follow it in that order,
+	 * which is the format that every PLY reader knows.
+	 */
+	void SfM::dump_sparse_points_ply(const std::string& filename,
+		int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
+		std::vector<ImageKeyVector>& pt_views)
+	{
+		int num_visible_points = 0;
+		for (int i = 0; i < num_points; i++) {
+			if (!pt_views[i].empty())
+				num_visible_points++;
+		}
+
+		std::ofstream output(filename.c_str());
+		if (output.fail()) {
+			LOG(WARNING) << "could not create file \'" << filename << "\'" << std::endl;
+			return;
+		}
+
+		output << "ply" << std::endl
+			<< "format ascii 1.0" << std::endl
+			<< "element vertex " << num_visible_points << std::endl
+			<< "property float x" << std::endl
+			<< "property float y" << std::endl
+			<< "property float z" << std::endl
+			<< "property uchar red" << std::endl
+			<< "property uchar green" << std::endl
+			<< "property uchar blue" << std::endl
+			<< "end_header" << std::endl;
+
+		for (int i = 0; i < num_points; i++) {
+			if (pt_views[i].empty())
+				continue;
+			output << points[i].x << " " << points[i].y << " " << points[i].z << " "
+				<< std::lround(colors[i].x) << " "
+				<< std::lround(colors[i].y) << " "
+				<< std::lround(colors[i].z) << std::endl;
+		}
+	}
+
+
 	/* Read the optional point constraints.
 	 *
 	 * Each line holds a position in the reconstruction and the position it must

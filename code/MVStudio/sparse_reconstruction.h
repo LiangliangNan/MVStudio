@@ -2,7 +2,10 @@
 #define _SPARSE_RECONSTRUCTION_H_
 
 
+#include <functional>
 #include <string>
+
+#include "sfm/camera.h"
 
 
 class Project;
@@ -28,13 +31,16 @@ public:
 	static std::string title() { return "SparseRecon"; }
 
 	// Check the inputs, then run the whole SfM. When pset is not null, the class fills it
-	// with the 3D points. Returns false when the project is invalid or the inputs of the
-	// previous step are missing.
-	bool apply(easy3d::PointCloud* pset = nullptr);
+	// with the 3D points. 'on_first_view' is called once, when the first points exist, with
+	// the file of an image and its camera. Returns false when the project is invalid or the
+	// inputs of the previous step are missing.
+	bool apply(easy3d::PointCloud* pset = nullptr,
+		const std::function<void(const std::string&, const sfm::camera_params_t&)>& on_first_view = nullptr);
 
 private:
 	// Set the options of the SfM library from the paths of the project, and run it.
-	void run_sfm(easy3d::PointCloud* pset);
+	void run_sfm(easy3d::PointCloud* pset,
+		const std::function<void(const std::string&, const sfm::camera_params_t&)>& on_first_view);
 
 private:
 	Project*	project_;

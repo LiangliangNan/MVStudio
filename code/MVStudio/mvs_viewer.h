@@ -21,10 +21,12 @@
 #include <thread>
 #include <vector>
 
+#include <easy3d/core/box.h>
 #include <easy3d/core/types.h>
 #include <easy3d/util/logging.h>
 #include <easy3d/viewer/viewer.h>
 
+#include "sfm/camera.h"
 #include "sfm/progress.h"
 
 #include "icons.h"
@@ -224,8 +226,35 @@ protected:
     /** @brief Rebuilds the model of the point cloud for the viewer. */
     void update_point_model();
 
+    /**
+     * @brief Computes the bounds of the scene, which the view fits and the camera wireframes
+     *      take their size from.
+     * @details The bounds hold the body of the cloud and the camera centers. A reconstruction
+     *      can hold a few points far from the rest, and one such point would make the scene
+     *      huge: the points would then be a dot and all the cameras would overlap.
+     */
+    void update_scene_box();
+
     /** @brief Reads the camera of every image from the sparse reconstruction. */
     void load_image_cameras();
+
+    /** @brief The row of the image list that holds the image with this file name, or -1. */
+    int image_row(const std::string& file) const;
+
+    /**
+     * @brief Copies the pose and the intrinsics of one camera into a row of the image list.
+     * @return false when the row has no image, or when the camera is the placeholder of an
+     *      image that the reconstruction did not place (a zero focal length).
+     */
+    bool set_image_camera(int row, const sfm::camera_params_t& camera);
+
+    /**
+     * @brief Moves the view to the camera of an image, the moment the sparse step has its
+     *      first points.
+     * @details The SfM calls it once. The view then stays there while the step adds more
+     *      cameras and points. Returns false when no image of the project has that name.
+     */
+    bool show_first_view(const std::string& image_file, const sfm::camera_params_t& camera);
 
     /** @brief Draws the wireframe of every image camera. */
     void update_cameras();
@@ -332,9 +361,6 @@ private:
     std::string project_file_;      // the path of the open project file
     std::string working_directory_; // the folder of the project, used to build the other paths
     int selected_image_;            // the row of the image list, or -1 when no row is selected
-    // The image that sees the most points of the sparse result. The view follows it after the
-    // sparse step, because it shows the scene from a place the reconstruction supports.
-    int view_image_;                // the image whose camera the view follows, or -1 for none
 
     // The result of the two steps of this session. A step button stays disabled until the step
     // before it ran and wrote its files; the files of an earlier session do not count.
@@ -343,6 +369,7 @@ private:
 
     std::shared_ptr<easy3d::PointCloud> point_cloud_;  // the data: points, colors and normals
     easy3d::PointCloud* point_cloud_model_;            // the same data as the model of the scene
+    easy3d::Box3 scene_box_;                           // the bounds of the scene, see update_scene_box()
 
     // The camera of one image, from the bundle file of the sparse reconstruction.
     struct ImageCamera {

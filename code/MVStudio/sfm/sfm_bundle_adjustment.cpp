@@ -55,6 +55,42 @@ namespace sfm {
 	 */
 
 	/*
+	 * Copy the points that at least one camera sees into the cloud of the viewer, so the
+	 * viewer shows the same points as the bundle file. A point without views has no result:
+	 * its position can be uninitialized, and one such point far away would hide the whole
+	 * reconstruction behind it.
+	 */
+	void SfM::fill_point_cloud(easy3d::PointCloud* pset,
+		int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
+		std::vector<ImageKeyVector>& pt_views)
+	{
+		if (!pset)
+			return;
+
+		int num_visible = 0;
+		for (int i = 0; i < num_points; ++i) {
+			if (!pt_views[i].empty())
+				++num_visible;
+		}
+
+		pset->clear();
+		pset->resize(num_visible);
+		std::vector<easy3d::vec3>& pts = pset->points();
+		auto cls = pset->vertex_property<easy3d::vec3>("v:color");
+
+		int k = 0;
+		for (int i = 0; i < num_points; ++i) {
+			if (pt_views[i].empty())
+				continue;
+			pts[k] = easy3d::vec3(points[i].x, points[i].y, points[i].z);
+			cls[easy3d::PointCloud::Vertex(k)] = easy3d::vec3(
+				colors[i].x / 255.0f, colors[i].y / 255.0f, colors[i].z / 255.0f);
+			++k;
+		}
+	}
+
+
+	/*
 	 * Runs the incremental reconstruction.
 	 *
 	 * The method uses the tracks and the pairwise matches that were loaded before
@@ -132,16 +168,12 @@ namespace sfm {
 			double error0 = run_bundle_adjustment(curr_num_pts, 2, 0, false, cameras, points, added_order, colors, pt_views);
 			LOG(DETAIL) << "focal lengths: " << cameras[0].f << ", " << cameras[1].f << std::endl;
 
-			if (pset) {
-				pset->clear();
-				pset->resize(curr_num_pts);
-				std::vector<easy3d::vec3>& pts = pset->points();
-				auto cls = pset->vertex_property<easy3d::vec3>("v:color");
-				for (int i = 0; i < curr_num_pts; ++i) {
-					pts[i] = easy3d::vec3(points[i].x, points[i].y, points[i].z);
-					cls[easy3d::PointCloud::Vertex(i)] = easy3d::vec3(colors[i].x / 255.0f, colors[i].y / 255.0f, colors[i].z / 255.0f);
-				}
-			}
+			fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
+
+			// The first points exist. A viewer can look at them from the camera of an image
+			// that sees them, and keep that view for the rest of the run.
+			if (option_.first_view)
+				option_.first_view(image_data_[added_order[0]].image_file, cameras[0]);
 #ifdef _DEBUG	
 			tmp_file = option_.output_directory + "/points_0001.ply";
 			dump_points_to_ply(tmp_file, curr_num_pts, 2, points, colors, cameras);
@@ -291,16 +323,7 @@ namespace sfm {
 
 			round++;
 
-			if (pset) {
-				pset->clear();
-				pset->resize(curr_num_pts);
-				std::vector<easy3d::vec3>& pts = pset->points();
-				auto cls = pset->vertex_property<easy3d::vec3>("v:color");
-				for (int i = 0; i < curr_num_pts; ++i) {
-					pts[i] = easy3d::vec3(points[i].x, points[i].y, points[i].z);
-					cls[easy3d::PointCloud::Vertex(i)] = easy3d::vec3(colors[i].x / 255.0f, colors[i].y / 255.0f, colors[i].z / 255.0f);
-				}
-			}
+			fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
 
 #ifdef _DEBUG
 			/* Dump output for this round */
@@ -326,6 +349,12 @@ namespace sfm {
 		dump_output_file(option_.bundle_output_file,
 			num_images, curr_num_cameras, curr_num_pts,
 			added_order, cameras, points, colors, pt_views);
+
+		// The same points as a cloud that a viewer opens, in the folder of the bundle
+		// file: <bundle>.ply next to <bundle>.out.
+		dump_sparse_points_ply(file_system::replace_extension(option_.bundle_output_file, "ply"),
+			curr_num_pts, points, colors, pt_views);
+
 		LOG(DETAIL) << "saving results done. Time: " << w.elapsed_seconds() << std::endl;
 
 		/* Save the camera parameters and points */
