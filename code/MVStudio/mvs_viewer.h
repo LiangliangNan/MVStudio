@@ -251,13 +251,21 @@ protected:
     /**
      * @brief Moves the view to the camera of an image, the moment the sparse step has its
      *      first points.
-     * @details The SfM calls it once. The view then stays there while the step adds more
-     *      cameras and points. Returns false when no image of the project has that name.
+     * @details The SfM calls it once. The view then keeps that direction while the step adds
+     *      more cameras and points. It does nothing when no image of the project has that
+     *      name, or when the camera is a placeholder.
      */
-    bool show_first_view(const std::string& image_file, const sfm::camera_params_t& camera);
+    void show_first_view(const std::string& image_file, const sfm::camera_params_t& camera);
 
     /** @brief Draws the wireframe of every image camera. */
     void update_cameras();
+
+    /**
+     * @brief Gives the camera the bounds of the scene, without moving the view.
+     * @details The bounds set the near and far planes and the pivot point, so the points of a
+     *      running step are not cut off and a rotation turns around the middle of the scene.
+     */
+    void update_camera_scene_box();
 
     /** @brief Moves the camera so that the point cloud fills the window. */
     void fit_screen();
@@ -370,6 +378,7 @@ private:
     std::shared_ptr<easy3d::PointCloud> point_cloud_;  // the data: points, colors and normals
     easy3d::PointCloud* point_cloud_model_;            // the same data as the model of the scene
     easy3d::Box3 scene_box_;                           // the bounds of the scene, see update_scene_box()
+    float scene_radius_;                               // the farthest point or camera from its centre
 
     // The camera of one image, from the bundle file of the sparse reconstruction.
     struct ImageCamera {

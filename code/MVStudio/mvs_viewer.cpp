@@ -256,6 +256,7 @@ MvsViewer::MvsViewer()
     , matching_done_(false)
     , sparse_done_(false)
     , point_cloud_model_(nullptr)
+    , scene_radius_(0.0f)
     , point_size_(3.0f)
     , status_time_(0.0)
     , progress_(0.0f)
@@ -292,11 +293,15 @@ MvsViewer::MvsViewer()
 
         // A running step changes the cloud: the sparse step adds its points round by round.
         // Rebuild the model before the frame, so the new points are in the picture at once.
+        // Then fit the scene: the view keeps its direction and moves along its axis only as
+        // far as needed, so every point that the step just found is inside the view.
         const auto show_new_points = [this] {
             if (!point_cloud_)
                 return;
-            if (!point_cloud_model_ || point_cloud_model_->n_vertices() != point_cloud_->n_vertices())
+            if (!point_cloud_model_ || point_cloud_model_->n_vertices() != point_cloud_->n_vertices()) {
                 update_point_model();
+                update_camera_scene_box();
+            }
         };
 
         GLFWwindow* current = glfwGetCurrentContext();
@@ -780,20 +785,21 @@ void MvsViewer::run_project_steps() {
 
     if (!point_cloud_)
         point_cloud_ = std::make_shared<easy3d::PointCloud>();
+
     {
         SparseReconstruction sparse(project_);
         sparse.apply(point_cloud_.get());
     }
     load_image_cameras();
     update_point_model();
-    fit_screen();
+    update_camera_scene_box();
 
     {
         DenseReconstruction dense(project_);
         dense.run_pmvs(point_cloud_.get());
     }
     update_point_model();
-    fit_screen();
+    update_camera_scene_box();
 
     LOG(INFO) << "=== reconstruction finished: " << num_points() << " points ==="
               << std::endl;
@@ -882,22 +888,22 @@ void MvsViewer::sparse_reconstruction() {
         // without them. The first camera of the run arrives from the SfM below.
         image_cameras_.assign(project_->images.size(), ImageCamera());
 
-        bool viewed = false;
         SparseReconstruction sparse(project_);
         sparse.apply(point_cloud_.get(),
-            [this, &viewed](const std::string& file, const sfm::camera_params_t& camera) {
-                viewed = show_first_view(file, camera);
+            [this](const std::string& file, const sfm::camera_params_t& camera) {
+                show_first_view(file, camera);
             });
 
         // The step is done only when it wrote the bundle file.
         sparse_done_ = can_dense();
 
-        // The cameras and the points of the whole run. The view stays where the first points
-        // put it; only a run without points fits the scene to the cloud.
+        // The cameras and the points of the whole run.
         load_image_cameras();
         update_point_model();
-        if (!viewed)
-            fit_screen();
+
+        // The view keeps the pose of the first points. Only the scene bounds follow the
+        // points of the whole step.
+        update_camera_scene_box();
     };
 }
 
@@ -917,8 +923,10 @@ void MvsViewer::dense_reconstruction() {
         DenseReconstruction dense(project_);
         dense.run_pmvs(point_cloud_.get());
 
+        // The view stays where the sparse step left it. Only the scene bounds follow the new
+        // points, so they are inside the near and far planes.
         update_point_model();
-        fit_screen();
+        update_camera_scene_box();
     };
 }
 
@@ -936,6 +944,7 @@ void MvsViewer::dense_reconstruction() {
 // within three times the median distance to the median point, and always the camera centers.
 void MvsViewer::update_scene_box() {
     scene_box_.clear();
+    scene_radius_ = 0.0f;
     if (!point_cloud_ || point_cloud_->n_vertices() == 0)
         return;
 
@@ -960,15 +969,23 @@ void MvsViewer::update_scene_box() {
     std::nth_element(distances.begin(), mid, distances.end());
     const float limit = 3.0f * *mid;
 
+    // The radius reaches the farthest point, so the near and far planes hold every point, even
+    // one outside the body of the scene. The box itself keeps only the body, so the view and the
+    // camera wireframes are not sized by one far point.
     for (const easy3d::vec3& p : pts) {
-        if (easy3d::length(p - center) <= limit)
+        const float distance = easy3d::length(p - center);
+        scene_radius_ = std::max(scene_radius_, distance);
+        if (distance <= limit)
             scene_box_.add_point(p);
     }
 
     // The cameras belong to the scene too, even where the cloud is thin.
     for (const ImageCamera& camera : image_cameras_) {
-        if (camera.valid)
-            scene_box_.add_point(-easy3d::transpose(camera.R) * camera.t);
+        if (!camera.valid)
+            continue;
+        const easy3d::vec3 c = -easy3d::transpose(camera.R) * camera.t;
+        scene_radius_ = std::max(scene_radius_, easy3d::length(c - center));
+        scene_box_.add_point(c);
     }
 }
 
@@ -1011,6 +1028,19 @@ void MvsViewer::update_point_model() {
     add_model(model);
     update_scene_box();
     update_cameras();
+    update();
+}
+
+
+// Gives the camera the bounds of the scene. They set the near and far planes, so a point that
+// the step just found is not cut off, and the pivot point, so a rotation turns around the
+// middle of the scene. The position, the direction and the field of view stay as they are.
+void MvsViewer::update_camera_scene_box() {
+    if (!scene_box_.initialized())
+        return;
+
+    camera_->setSceneCenter(scene_box_.center());
+    camera_->setSceneRadius(scene_radius_ > 1e-6f ? scene_radius_ : 1.0f);
     update();
 }
 
@@ -1119,16 +1149,15 @@ bool MvsViewer::set_image_camera(int row, const sfm::camera_params_t& camera) {
 
 // Moves the view to the camera of an image, the moment the sparse step has its first points.
 // The SfM calls it once, so the user watches the remaining rounds from that camera.
-bool MvsViewer::show_first_view(const std::string& image_file, const sfm::camera_params_t& camera) {
+void MvsViewer::show_first_view(const std::string& image_file, const sfm::camera_params_t& camera) {
     const int row = image_row(image_file);
     if (row < 0 || !set_image_camera(row, camera))
-        return false;
+        return;
 
     // The model takes the first points and the wireframe of this camera; the view then takes
     // the pose of the camera.
     update_point_model();
     view_from_image(row);
-    return true;
 }
 
 
@@ -1280,6 +1309,7 @@ void MvsViewer::clear_point_cloud() {
     }
     point_cloud_.reset();
     scene_box_.clear();
+    scene_radius_ = 0.0f;
     update();
 }
 
