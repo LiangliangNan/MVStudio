@@ -83,7 +83,7 @@ void Cfilter::filterOutside(void) {
   cerr << (int)m_fm.m_pos.m_ppatches.size() << " -> "
        << (int)m_fm.m_pos.m_ppatches.size() - count << " ("
        << 100 * ((int)m_fm.m_pos.m_ppatches.size() - count) / (float)m_fm.m_pos.m_ppatches.size()
-       << "%)\t" << (tv - curtime) / CLOCKS_PER_SEC << " secs" << endl;
+       << "%)\t" << (tv - curtime) << " secs" << endl;
 }
 
 float Cfilter::computeGain(const Patch::Cpatch& patch, const int lock) {
@@ -297,7 +297,7 @@ void Cfilter::filterExact(void) {
   cerr << (int)m_fm.m_pos.m_ppatches.size() << " -> "
        << (int)m_fm.m_pos.m_ppatches.size() - count << " ("
        << 100 * ((int)m_fm.m_pos.m_ppatches.size() - count) / (float)m_fm.m_pos.m_ppatches.size()
-       << "%)\t" << (tv - curtime) / CLOCKS_PER_SEC << " secs" << endl;
+       << "%)\t" << (tv - curtime) << " secs" << endl;
 }
 
 void Cfilter::filterExactThread(void) {
@@ -563,7 +563,7 @@ void Cfilter::filterNeighbor(const int times) {
   cerr << (int)m_fm.m_pos.m_ppatches.size() << " -> "
        << (int)m_fm.m_pos.m_ppatches.size() - count << " ("
        << 100 * ((int)m_fm.m_pos.m_ppatches.size() - count) / (float)m_fm.m_pos.m_ppatches.size()
-       << "%)\t" << (tv - curtime) / CLOCKS_PER_SEC << " secs" << endl;
+       << "%)\t" << (tv - curtime) << " secs" << endl;
 }
 
 //----------------------------------------------------------------------
@@ -656,7 +656,7 @@ void Cfilter::filterSmallGroups(void) {
   cerr << (int)m_fm.m_pos.m_ppatches.size() << " -> "
        << (int)m_fm.m_pos.m_ppatches.size() - count << " ("
        << 100 * ((int)m_fm.m_pos.m_ppatches.size() - count) / (float)m_fm.m_pos.m_ppatches.size()
-       << "%)\t" << (tv - curtime)/CLOCKS_PER_SEC << " secs" << endl;
+       << "%)\t" << (tv - curtime) << " secs" << endl;
 }
 
 void Cfilter::filterSmallGroupsSub(const int pid, const int id,

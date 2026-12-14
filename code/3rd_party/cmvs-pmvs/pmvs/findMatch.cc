@@ -66,7 +66,12 @@ void CfindMatch::init(const Soption& option) {
   m_countLocks = std::vector<std::mutex>(static_cast<size_t>(m_num));
 
   // We set m_level + 3, to use multi-resolutional texture grabbing
+  time_t tv;
+  time(&tv);
+  time_t curtime = tv;
   m_pss.init(m_images, m_prefix, m_level + 3, m_wsize, 1);
+  time(&tv);
+  cerr << "---- Images: " << (tv - curtime) << " secs ----" << endl;
 
   if (m_setEdge != 0.0f)
     m_pss.setEdge(m_setEdge);
@@ -75,7 +80,11 @@ void CfindMatch::init(const Soption& option) {
   // Detect features if not yet done
   CdetectFeatures df;
   const int fcsize = 16;
-  df.run(m_pss, m_num, fcsize, m_level, m_CPU);  
+  time(&tv);
+  curtime = tv;
+  df.run(m_pss, m_num, fcsize, m_level, m_CPU);
+  time(&tv);
+  cerr << "---- Features: " << (tv - curtime) << " secs ----" << endl;
   
   // Initialize each core member. m_po should be first
   m_pos.init();
@@ -215,7 +224,7 @@ void CfindMatch::run(void) {
     ++m_depth;
   }
   time(&tv);
-  cerr << "---- Total: " << (tv - curtime)/CLOCKS_PER_SEC << " secs ----" << endl;
+  cerr << "---- Total: " << (tv - curtime) << " secs ----" << endl;
 }
 
 void CfindMatch::write(const std::string prefix, bool bExportPLY, bool bExportPatch, bool bExportPSet) {

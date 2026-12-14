@@ -85,7 +85,7 @@ void Cseed::run(void) {
     threads[i].join();  //----------------------------------------------------------------------
   cerr << "done" << endl;
   time(&tv);
-  cerr << "---- Initial: " << (tv - curtime)/CLOCKS_PER_SEC << " secs ----" << endl;
+  cerr << "---- Initial: " << (tv - curtime) << " secs ----" << endl;
 
   const int trial = accumulate(m_scounts.begin(), m_scounts.end(), 0);
   const int fail0 = accumulate(m_fcounts0.begin(), m_fcounts0.end(), 0);
