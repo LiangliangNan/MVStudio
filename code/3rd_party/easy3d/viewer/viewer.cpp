@@ -99,6 +99,7 @@ namespace easy3d {
         , axes_offset_x_(0)
         , axes_offset_y_(0)
         , show_pivot_point_(false)
+        , screen_offset_(vec2(0.0f))
         , model_idx_(-1)
 	{
         // Avoid locale-related number parsing issues.
@@ -317,8 +318,9 @@ namespace easy3d {
 
 
 	bool Viewer::callback_event_cursor_pos(double x, double y) {
-        int px = static_cast<int>(x);
-        int py = static_cast<int>(y);
+        // The events of the camera use the coordinates of the area where the scene is drawn.
+        int px = static_cast<int>(x) - static_cast<int>(screen_offset_.x);
+        int py = static_cast<int>(y) - static_cast<int>(screen_offset_.y);
 		try {
 			int dx = px - mouse_x_;
             int dy = py - mouse_y_;
@@ -518,8 +520,9 @@ namespace easy3d {
 
                 // show, but hide the visual hint of pivot point after \p delay milliseconds.
                 show_pivot_point_ = true;
+                // The hint is drawn over the whole window, so the offset comes back.
                 const vec3& proj = camera()->projectedCoordinatesOf(camera()->pivotPoint());
-                pivot_point_ = vec2(proj.x, proj.y);
+                pivot_point_ = vec2(proj.x, proj.y) + screen_offset_;
 
                 const int delay = 2000;
                 Timer::single_shot(delay, [&]() {
@@ -805,9 +808,10 @@ namespace easy3d {
 
 
 	vec3 Viewer::point_under_pixel(int x, int y, bool &found) const {
+        // The depth buffer covers the whole window, so the offset of the scene area comes back.
         // GLFW (same as Qt) uses upper corner for its origin while GL uses the lower corner.
-        int glx = x;
-        int gly = height() - 1 - y;
+        int glx = x + static_cast<int>(screen_offset_.x);
+        int gly = height() - 1 - (y + static_cast<int>(screen_offset_.y));
 
         // NOTE: when dealing with OpenGL, we alway work in the highdpi screen space
 #if defined(__APPLE__)

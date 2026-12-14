@@ -233,6 +233,17 @@ protected:
     /** @brief Moves the camera so that the point cloud fills the window. */
     void fit_screen();
 
+    /**
+     * @brief Places the camera at the pose of one image, so the window shows what that image
+     *      shows.
+     * @details The pose and the focal length come from the bundle file. The pivot point sits
+     *      on the view axis, at the depth of the point cloud, so a rotation keeps the image
+     *      in the middle of the window. Does nothing when the image has no camera.
+     * @param index The row of the image list.
+     */
+    void view_from_image(int index);
+
+
     /** @brief Writes the content of the window into an image file. */
     void snapshot_screen();
 
@@ -321,6 +332,9 @@ private:
     std::string project_file_;      // the path of the open project file
     std::string working_directory_; // the folder of the project, used to build the other paths
     int selected_image_;            // the row of the image list, or -1 when no row is selected
+    // The image that sees the most points of the sparse result. The view follows it after the
+    // sparse step, because it shows the scene from a place the reconstruction supports.
+    int view_image_;                // the image whose camera the view follows, or -1 for none
 
     // The result of the two steps of this session. A step button stays disabled until the step
     // before it ran and wrote its files; the files of an earlier session do not count.

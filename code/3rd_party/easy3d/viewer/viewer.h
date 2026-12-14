@@ -103,8 +103,17 @@ namespace easy3d {
         // if 'model' is NULL, it centers the entire scene (all models).
         void fit_screen(const easy3d::Model* model = nullptr);
 
+		// Sets the offset of the area where the scene is drawn, from the upper left corner of
+		// the window, in logical pixels. It is (0, 0) when the scene uses the whole window. A
+		// viewer that draws the scene in a part of the window (a panel at the left, a toolbar at
+		// the top) sets it, so that the mouse position, the depth buffer and the camera agree.
+		void set_screen_offset(const vec2& offset) { screen_offset_ = offset; }
+		// Returns the offset of the area where the scene is drawn, see set_screen_offset().
+		vec2 screen_offset() const { return screen_offset_; }
+
 		// Returns the coordinates of the 3D point located at pixel (x,y) on screen.
-		// x, y: screen point expressed in pixel units with an origin in the upper left corner.
+		// x, y: screen point expressed in pixel units with an origin in the upper left corner
+		//      of the area where the scene is drawn (see set_screen_offset()).
 		// found: indicates whether a point was found or not.
 		// NOTE: This method assumes that a GL context is available, and that its
 		//		 content was drawn using the Camera (i.e. using its projection and modelview
@@ -264,6 +273,8 @@ namespace easy3d {
 
         bool	show_pivot_point_;
         vec2    pivot_point_;
+        // The offset of the area where the scene is drawn, in logical pixels.
+        vec2    screen_offset_;
 
 		std::vector<Model*> models_;
 		int model_idx_;

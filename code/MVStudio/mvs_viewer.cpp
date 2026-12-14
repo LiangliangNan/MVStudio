@@ -252,6 +252,7 @@ MvsViewer::MvsViewer()
     , project_(nullptr)
     , working_directory_(".")
     , selected_image_(-1)
+    , view_image_(-1)
     , matching_done_(false)
     , sparse_done_(false)
     , point_cloud_model_(nullptr)
@@ -267,6 +268,11 @@ MvsViewer::MvsViewer()
 {
     set_background_color(easy3d::vec4(1.0f, 1.0f, 1.0f, 1.0f));
     show_corner_axes_ = false;
+
+    // The toolbar and the panel cover the top and the left of the window, so the scene starts
+    // below and right of them. Easy3D needs this offset to find the point under the cursor: a
+    // click then makes the right point the pivot point, and the scene orbits around it.
+    set_screen_offset(easy3d::vec2(kPanelWidth, kToolbarHeight));
 
     // The corner axes are drawn above the status bar.
     const float dpi = dpi_scaling();
@@ -870,7 +876,13 @@ void MvsViewer::sparse_reconstruction() {
 
         load_image_cameras();
         update_point_model();
+
+        // The view follows the image that sees the most points, so the user sees the sparse
+        // result from a camera that the reconstruction supports. fit_screen() comes first: it
+        // sets the scene bounds that the camera needs. Without a camera the cloud is fitted.
         fit_screen();
+        if (view_image_ >= 0)
+            view_from_image(view_image_);
     };
 }
 
@@ -951,6 +963,43 @@ void MvsViewer::fit_screen() {
 }
 
 
+// Places the camera at the pose of one image. The bundle camera looks along -Z and its y axis
+// points up, so the view direction and the up vector come from the transpose of R, which turns
+// a camera direction into a world direction. The vertical field of view comes from the focal
+// length and the height of the image, so the window shows the same part of the scene.
+void MvsViewer::view_from_image(int index) {
+    if (index < 0 || index >= static_cast<int>(image_cameras_.size()))
+        return;
+
+    const ImageCamera& cam = image_cameras_[index];
+    if (!cam.valid || cam.fy <= 0.0f || cam.height <= 0)
+        return;
+
+    const easy3d::mat3 Rt = easy3d::transpose(cam.R);
+    const easy3d::vec3 center = -Rt * cam.t;
+    const easy3d::vec3 direction = Rt * easy3d::vec3(0.0f, 0.0f, -1.0f);
+    const easy3d::vec3 up = Rt * easy3d::vec3(0.0f, 1.0f, 0.0f);
+
+    camera_->setPosition(center);
+    camera_->setViewDirection(direction);
+    // true: the position stays at the camera center of the image, as the pose requires.
+    camera_->setUpVector(up, true);
+    camera_->setFieldOfView(2.0f * std::atan(0.5f * cam.height / cam.fy));
+
+    // The pivot point sits on the view axis, at the depth of the cloud. A rotation and the
+    // wheel then keep this view in the middle of the window.
+    float distance = 0.0f;
+    if (point_cloud_model_)
+        distance = easy3d::dot(point_cloud_model_->bounding_box().center() - center, direction);
+    if (distance <= 0.0f)
+        distance = camera_->sceneRadius() > 0.0f ? camera_->sceneRadius() : 1.0f;
+    camera_->setPivotPoint(center + distance * direction);
+
+    update();
+}
+
+
+
 // Reads the pose and the intrinsics of every image from the bundle file of the sparse step.
 //
 // The bundle file stores the cameras in the order of the image list, and it stores no image
@@ -961,6 +1010,7 @@ void MvsViewer::fit_screen() {
 // The image size is read from the header of the file, without decoding the pixels.
 void MvsViewer::load_image_cameras() {
     image_cameras_.clear();
+    view_image_ = -1;
     if (project_)
         image_cameras_.assign(project_->images.size(), ImageCamera());
 
@@ -978,6 +1028,9 @@ void MvsViewer::load_image_cameras() {
     if (easy3d::file_system::is_file(project_->sfm_list_file))
         sfm::read_list_file(project_->sfm_list_file, files);
 
+    // The row of the image list that a camera of the bundle file belongs to.
+    std::vector<int> bundle_to_image(cameras.size(), -1);
+
     for (std::size_t i = 0; i < cameras.size(); ++i) {
         int index = -1;
         if (i < files.size()) {
@@ -993,6 +1046,7 @@ void MvsViewer::load_image_cameras() {
             index = static_cast<int>(i);
         if (index < 0)
             continue;
+        bundle_to_image[i] = index;
 
         ImageCamera& camera = image_cameras_[index];
         camera.valid = true;
@@ -1014,6 +1068,26 @@ void MvsViewer::load_image_cameras() {
         }
         camera.cx = 0.5f * camera.width;
         camera.cy = 0.5f * camera.height;
+    }
+
+    // The image that sees the most points is a view that the reconstruction supports, so the
+    // viewer takes its pose after the sparse step.
+    std::vector<int> num_views(cameras.size(), 0);
+    for (const sfm::point_t& point : points) {
+        for (const sfm::view_t& view : point.views) {
+            if (view.image >= 0 && view.image < static_cast<int>(num_views.size()))
+                ++num_views[view.image];
+        }
+    }
+
+    int best_count = -1;
+    for (std::size_t i = 0; i < cameras.size(); ++i) {
+        if (bundle_to_image[i] < 0 || !image_cameras_[bundle_to_image[i]].valid)
+            continue;
+        if (num_views[i] > best_count) {
+            best_count = num_views[i];
+            view_image_ = bundle_to_image[i];
+        }
     }
 }
 
@@ -1231,6 +1305,19 @@ bool MvsViewer::drop_event(const std::vector<std::string>& filenames) {
 bool MvsViewer::mouse_press_event(int x, int y, int button, int modifiers) {
     if (imgui_wants_mouse())
         return false;
+
+    // Easy3D already makes the point under the cursor the pivot point on Shift + right click,
+    // and shows it for a moment (see Viewer::mouse_press_event()). Shift + left click does the
+    // same, because users try it first, and then moves the camera a quarter of the distance to
+    // the new pivot point. The wheel zooms around that point.
+    if (button == GLFW_MOUSE_BUTTON_LEFT && (modifiers & GLFW_MOD_SHIFT)) {
+        Viewer::mouse_press_event(x, y, GLFW_MOUSE_BUTTON_RIGHT, modifiers);
+        camera_->setPosition(camera_->position() +
+            0.25f * (camera_->pivotPoint() - camera_->position()));
+        update();
+        return true;
+    }
+
     return Viewer::mouse_press_event(x, y, button, modifiers);
 }
 
