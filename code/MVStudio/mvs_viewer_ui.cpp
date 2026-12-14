@@ -230,19 +230,12 @@ void MvsViewer::draw_image_panel() {
 // Draws the settings of the point cloud. Each widget rebuilds the model of the scene when
 // its value changes, so the window shows the new size or color at once.
 void MvsViewer::draw_render_panel() {
-    ImGui::Text("Points");
-    // A fixed width keeps the sliders aligned with the other widgets of the panel.
-    ImGui::SetNextItemWidth(120.0f);
-    if (ImGui::SliderFloat("Size", &point_size_, 0.5f, 20.0f, "%.1f"))
-        update_point_model();
-
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Color");
+    ImGui::Text("Point size");
     ImGui::SameLine();
-    if (color_button("##point_color", point_color_))
-        update_point_model();
-
-    if (ImGui::Checkbox("Per-point color", &per_point_color_))
+    // A fixed width keeps the sliders aligned with the other widgets of the panel.
+    ImGui::SetNextItemWidth(50.0f);
+    if (ImGui::DragInt("", &point_size_, 1, 1, 10, "%d"))
         update_point_model();
 
     ImGui::Text("#points: %d", num_points());

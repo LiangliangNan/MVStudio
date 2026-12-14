@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 // The functions of the file descriptors: the capture of printf uses them.
@@ -256,9 +257,7 @@ MvsViewer::MvsViewer()
     , matching_done_(false)
     , sparse_done_(false)
     , point_cloud_model_(nullptr)
-    , per_point_color_(true)
     , point_size_(3.0f)
-    , point_color_(85.0f / 255.0f, 170.0f / 255.0f, 1.0f)
     , status_time_(0.0)
     , progress_(0.0f)
     , busy_(false)
@@ -936,12 +935,12 @@ void MvsViewer::update_point_model() {
     // One drawable holds all the points. The size and the color come from the panel.
     easy3d::PointsDrawable* points = model->add_points_drawable("points");
     points->update_vertex_buffer(model->points());
-    points->set_default_color(point_color_);
-    points->set_point_size(point_size_);
+    points->set_default_color(easy3d::vec3(0, 0, 1));
+    points->set_point_size(static_cast<float>(point_size_));
 
     // A colored cloud, from the dense step or from a file, keeps the color of each point.
     auto colors = point_cloud_->get_vertex_property<easy3d::vec3>("v:color");
-    if (per_point_color_ && colors) {
+    if (colors) {
         points->update_color_buffer(colors.vector());
         points->set_per_vertex_color(true);
     }
@@ -1094,8 +1093,8 @@ void MvsViewer::load_image_cameras() {
 
 // Builds the wireframe of every camera: four rays from the center and the four edges of the
 // image plane, drawn in blue.
-// The size of a frustum is a small part of the diagonal of the cloud, so the cameras stay
-// visible at any scale of the scene.
+// The size of a frustum adapts to the scene and to the spacing between cameras, so the glyphs
+// stay visible without covering the model when there are many cameras or a large scene.
 // The drawable is reused when it exists, so the lines move with a new reconstruction.
 void MvsViewer::update_cameras() {
     if (!point_cloud_model_)
@@ -1107,19 +1106,67 @@ void MvsViewer::update_cameras() {
         lines->set_default_color(easy3d::vec3(0.0f, 0.0f, 1.0f));
     }
 
-    // The frusta take a small part of the scene.
-    float size = 1.0f;
     const float diagonal = point_cloud_model_->bounding_box().diagonal();
-    if (diagonal > 0.0f)
-        size = 0.05f * diagonal;
+    const float scene_scale = diagonal > 1e-6f ? diagonal : 1.0f;
+
+    // Collect camera centers first so the size can be based on their spacing as well as the
+    // scene extent. A fixed fraction of the scene diagonal is too large for dense camera sets.
+    std::vector<easy3d::vec3> centers;
+    centers.reserve(image_cameras_.size());
+    for (const ImageCamera& camera : image_cameras_) {
+        if (!camera.valid)
+            continue;
+        const easy3d::mat3 Rt = easy3d::transpose(camera.R);
+        centers.push_back(-Rt * camera.t);
+    }
+
+    float size = 0.03f * scene_scale;
+    if (centers.size() > 1) {
+        // Use the median distance to the nearest other camera as a local scale reference.
+        std::vector<float> nearest(centers.size(), std::numeric_limits<float>::max());
+        for (std::size_t i = 0; i < centers.size(); ++i) {
+            for (std::size_t j = i + 1; j < centers.size(); ++j) {
+                const easy3d::vec3 diff = centers[i] - centers[j];
+                const float d = std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
+                if (d < nearest[i]) nearest[i] = d;
+                if (d < nearest[j]) nearest[j] = d;
+            }
+        }
+        std::vector<float> spacing;
+        spacing.reserve(nearest.size());
+        for (float d : nearest) {
+            if (d > 1e-6f && std::isfinite(d))
+                spacing.push_back(d);
+        }
+        if (!spacing.empty()) {
+            const std::size_t mid = spacing.size() / 2;
+            std::nth_element(spacing.begin(), spacing.begin() + mid, spacing.end());
+            float median = spacing[mid];
+            if ((spacing.size() % 2) == 0) {
+                const auto max_lower = std::max_element(spacing.begin(), spacing.begin() + mid);
+                median = 0.5f * (median + *max_lower);
+            }
+            // Keep frusta smaller than the typical camera spacing, but within a sane range
+            // relative to the scene so they neither explode nor disappear.
+            const float spacing_size = 0.35f * median;
+            const float min_size = 0.005f * scene_scale;
+            const float max_size = 0.05f * scene_scale;
+            size = std::clamp(std::min(size, spacing_size), min_size, max_size);
+        }
+    }
+    else {
+        // A single camera has no spacing reference; use a conservative scene-relative size.
+        size = std::clamp(0.02f * scene_scale, 0.005f * scene_scale, 0.05f * scene_scale);
+    }
 
     std::vector<easy3d::vec3> vertices;
+    std::size_t center_index = 0;
     for (const ImageCamera& camera : image_cameras_) {
         if (!camera.valid)
             continue;
 
         const easy3d::mat3 Rt = easy3d::transpose(camera.R);
-        const easy3d::vec3 center = -Rt * camera.t;
+        const easy3d::vec3 center = centers[center_index++];
 
         const float u[4] = { 0.0f, static_cast<float>(camera.width),
             static_cast<float>(camera.width), 0.0f };

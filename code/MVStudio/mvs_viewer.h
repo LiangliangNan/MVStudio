@@ -356,9 +356,7 @@ private:
     std::vector<ImageCamera> image_cameras_;
 
     // the rendering settings, copied from the panel into the model
-    bool per_point_color_;          // true: each point uses its own color
-    float point_size_;              // the size of a point, in logical pixels
-    easy3d::vec3 point_color_;      // the color of all points, when per_point_color_ is false
+    int point_size_;                // the size of a point, in logical pixels
 
     // the state of the interface
     std::string status_message_;    // the text of the status bar
