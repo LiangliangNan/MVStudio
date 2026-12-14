@@ -68,28 +68,30 @@ namespace sfm {
 	/* Rotate R by the small rotation w, with the Rodrigues formula. This is the
 	 * templated form of rot_update(), so Ceres can differentiate it.
 	 *
-	 * w is the rotation vector (axis times angle, in radians). The result is
-	 * Rnew = (I + sin(t) * N + (1 - cos(t)) * N * N) * R, where N is the skew
-	 * matrix of the unit axis. A zero w copies R. */
+	 * w is the rotation vector (axis times angle, in radians). With N the skew
+	 * matrix of w and t = |w|, the result is
+	 *   Rnew = (I + (sin(t) / t) * N + ((1 - cos(t)) / t^2) * N * N) * R.
+	 * Both factors are written with the raw vector w, so they stay finite at
+	 * t = 0 and the derivative of the result with respect to w is not zero
+	 * there. A zero w copies R. */
 	template <typename T>
 	static void rot_update_t(const double *R, const T *w, T *Rnew) {
 		using std::sqrt;
 		using std::sin;
 		using std::cos;
 
-		const T theta = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-		if (theta == T(0.0)) {
-			for (int i = 0; i < 9; ++i)
-				Rnew[i] = T(R[i]);
-			return;
-		}
+		/* The formula below uses sin(theta) / theta and (1 - cos(theta)) / theta^2
+		 * with the raw vector w, not the unit axis. Both factors have a finite
+		 * limit at w = 0, so the small-angle case uses the first terms of the
+		 * Taylor series. The series is smooth, so Ceres gets a correct derivative
+		 * at w = 0; a plain "copy R" branch would give a zero rotation Jacobian
+		 * and stall the first step of the solver. */
+		const T theta2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
 
-		const T n[3] = { w[0] / theta, w[1] / theta, w[2] / theta };
-
-		/* Skew matrix of the unit axis. */
-		const T nx[9] = { T(0), -n[2], n[1],
-			n[2], T(0), -n[0],
-			-n[1], n[0], T(0) };
+		/* Skew matrix of w. */
+		const T nx[9] = { T(0), -w[2], w[1],
+			w[2], T(0), -w[0],
+			-w[1], w[0], T(0) };
 
 		/* N * N */
 		T nxsq[9];
@@ -99,15 +101,26 @@ namespace sfm {
 					nx[r * 3 + 1] * nx[1 * 3 + c] +
 					nx[r * 3 + 2] * nx[2 * 3 + c];
 
-		const T sinth = sin(theta);
-		const T costh = cos(theta);
+		T sinth_over_theta, one_minus_costh_over_theta2;
+		if (theta2 < T(1.0e-8)) {
+			sinth_over_theta = T(1) - theta2 / T(6) + theta2 * theta2 / T(120);
+			one_minus_costh_over_theta2 =
+				T(0.5) - theta2 / T(24) + theta2 * theta2 / T(720);
+		}
+		else {
+			const T theta = sqrt(theta2);
+			sinth_over_theta = sin(theta) / theta;
+			one_minus_costh_over_theta2 =
+				(T(1) - cos(theta)) / theta2;
+		}
 
-		/* Small rotation dR. */
+		/* Small rotation dR = I + a * N + b * N * N. */
 		T dR[9];
 		for (int r = 0; r < 3; ++r)
 			for (int c = 0; c < 3; ++c)
 				dR[r * 3 + c] = (r == c ? T(1) : T(0)) +
-					sinth * nx[r * 3 + c] + (T(1) - costh) * nxsq[r * 3 + c];
+					sinth_over_theta * nx[r * 3 + c] +
+					one_minus_costh_over_theta2 * nxsq[r * 3 + c];
 
 		/* Rnew = dR * R */
 		for (int r = 0; r < 3; ++r)
@@ -696,6 +709,8 @@ namespace sfm {
 
 		ceres::Solver::Options solver_options;
 		solver_options.linear_solver_type = ceres::DENSE_QR;
+		/* Short first steps, as in bundle_adjustment(). */
+		solver_options.initial_trust_region_radius = 1.0;
 		solver_options.max_num_iterations = 200;
 		solver_options.function_tolerance = 1.0e-12;
 		solver_options.gradient_tolerance = 1.0e-10;
@@ -939,6 +954,14 @@ namespace sfm {
 		 * dense Schur complement is the right choice here. */
 		ceres::Solver::Options solver_options;
 		solver_options.linear_solver_type = ceres::DENSE_SCHUR;
+		/* Dogleg does not fail when the normal equations are rank deficient: it
+		 * falls back to the gradient direction. Levenberg-Marquardt stops with a
+		 * failed step in that case and leaves the cameras at a wrong focal length. */
+		solver_options.trust_region_strategy_type = ceres::DOGLEG;
+		/* The rotation is a small increment that is applied to the camera. A
+		 * large first step can rotate a camera by more than 90 degrees and send
+		 * the problem to a wrong solution, so the first steps stay short. */
+		solver_options.initial_trust_region_radius = 1.0;
 		solver_options.max_num_iterations = 150;
 		solver_options.function_tolerance = eps2;
 		solver_options.gradient_tolerance = 1.0e-12;
@@ -951,7 +974,6 @@ namespace sfm {
 		ceres::Solve(solver_options, &problem, &summary);
 
 		printf("[run_sfm] Number of iterations: %d\n", (int)summary.iterations.size());
-		printf("info[6] = %0.3f\n", summary.final_cost);
 
 		/* Copy the result back into the cameras. The parameter vector holds the
 		 * absolute translation and center, not an increment. The rotation is the
@@ -1311,6 +1333,42 @@ namespace sfm {
 
 
 
+	/* Median reprojection error of a camera over the given pairs, in pixels.
+	 *
+	 * The projection is the one that find_and_verify_camera() uses for its
+	 * inlier test, so two candidate rotations can be compared directly. */
+	static double median_reprojection_error(int num_points,
+		easy3d::dvec3 *points, easy3d::dvec2 *projs,
+		double *K, double *R, double *t)
+	{
+		if (num_points <= 0)
+			return 1.0e10;
+
+		double Rigid[12] =
+		{ R[0], R[1], R[2], t[0],
+		R[3], R[4], R[5], t[1],
+		R[6], R[7], R[8], t[2] };
+
+		std::vector<double> errors;
+		errors.reserve(num_points);
+
+		for (int i = 0; i < num_points; ++i) {
+			double p[4] = { points[i].x, points[i].y, points[i].z, 1.0 };
+			double q[3], q2[3];
+			matrix_product(3, 4, 4, 1, Rigid, p, q);
+			matrix_product331(K, q, q2);
+
+			const double u = -q2[0] / q2[2];
+			const double v = -q2[1] / q2[2];
+			errors.push_back(std::sqrt((u - projs[i].x) * (u - projs[i].x) +
+				(v - projs[i].y) * (v - projs[i].y)));
+		}
+
+		std::nth_element(errors.begin(), errors.begin() + errors.size() / 2, errors.end());
+		return errors[errors.size() / 2];
+	}
+
+
 	/* Find the camera of an image from its 2D-3D pairs and check the result.
 	 *
 	 * A 3x4 projection matrix is first found by RANSAC (find_projection_3x4_ransac)
@@ -1383,54 +1441,102 @@ namespace sfm {
 		/* Check cheirality constraint */
 		//printf("[FindAndVerifyCamera] Checking consistency...\n");
 
-		double Rigid[12] =
-		{ Rinit[0], Rinit[1], Rinit[2], tinit[0],
-		Rinit[3], Rinit[4], Rinit[5], tinit[1],
-		Rinit[6], Rinit[7], Rinit[8], tinit[2] };
-
 		/* Test every pair. A point behind the camera makes the projection
 		 * meaningless, so those points are counted separately. */
-		int num_behind = 0;
-		for (int j = 0; j < num_points; j++) {
-			double p[4] = {
-				points_solve[j].x,
-				points_solve[j].y,
-				points_solve[j].z, 1.0 };
-			double q[3], q2[3];
+		auto verify_pose = [&](const double *Rcand, bool report) -> bool {
+			double Rigid[12] =
+			{ Rcand[0], Rcand[1], Rcand[2], tinit[0],
+			Rcand[3], Rcand[4], Rcand[5], tinit[1],
+			Rcand[6], Rcand[7], Rcand[8], tinit[2] };
 
-			matrix_product(3, 4, 4, 1, Rigid, p, q);
-			matrix_product331(Kinit, q, q2);
+			int num_behind = 0;
+			for (int j = 0; j < num_points; j++) {
+				double p[4] = {
+					points_solve[j].x,
+					points_solve[j].y,
+					points_solve[j].z, 1.0 };
+				double q[3], q2[3];
 
-			double pimg[2] = { -q2[0] / q2[2], -q2[1] / q2[2] };
-			double diff =
-				(pimg[0] - projs_solve[j].x) *
-				(pimg[0] - projs_solve[j].x) +
-				(pimg[1] - projs_solve[j].y) *
-				(pimg[1] - projs_solve[j].y);
+				matrix_product(3, 4, 4, 1, Rigid, p, q);
+				matrix_product331(Kinit, q, q2);
 
-			diff = sqrt(diff);
+				double pimg[2] = { -q2[0] / q2[2], -q2[1] / q2[2] };
+				double diff =
+					(pimg[0] - projs_solve[j].x) *
+					(pimg[0] - projs_solve[j].x) +
+					(pimg[1] - projs_solve[j].y) *
+					(pimg[1] - projs_solve[j].y);
 
-			if (diff < proj_estimation_threshold)
-				inliers.push_back(j);
+				diff = sqrt(diff);
 
-			if (diff < proj_estimation_threshold_weak) {
-				inliers_weak.push_back(j);
+				if (diff < proj_estimation_threshold)
+					inliers.push_back(j);
+
+				if (diff < proj_estimation_threshold_weak) {
+					inliers_weak.push_back(j);
+				}
+				else {
+					if (report)
+						printf("[FindAndVerifyCamera] Removing point [%d] "
+							"(reproj. error = %0.3f)\n", idxs_solve[j], diff);
+					outliers.push_back(j);
+				}
+
+				// EDIT!!!
+				if (q[2] > 0.0)
+					num_behind++;  /* Cheirality constraint violated */
 			}
-			else {
-				printf("[FindAndVerifyCamera] Removing point [%d] "
-					"(reproj. error = %0.3f)\n", idxs_solve[j], diff);
-				outliers.push_back(j);
+
+			if (num_behind >= 0.9 * num_points) {
+				if (report)
+					printf("[FindAndVerifyCamera] Error: camera is pointing "
+						"away from scene\n");
+				return false;
 			}
 
-			// EDIT!!!
-			if (q[2] > 0.0)
-				num_behind++;  /* Cheirality constraint violated */
+			return true;
+		};
+
+		/* fix_intrinsics() rebuilds the rotation as K^-1 * P. That product is not a
+		 * rotation when the estimated principal point of the projection matrix is
+		 * not the center of the image: the rows are then stretched by up to a few
+		 * percent. A camera whose rotation is not rigid projects points with a
+		 * shear, and the solver answers with a focal length that is far too long.
+		 *
+		 * The nearest rotation is tried first, because the refinement then starts
+		 * from a real camera. A large principal point offset, as in a cropped
+		 * image, makes that pose worse at the border: the check rejects it, and
+		 * the sheared pose of the projection matrix is used as before. */
+		bool pose_ok = false;
+		if (matrix_determinant3(Rinit) > 0.0) {
+			double Rshear[9], Rorth[9], S[9];
+			memcpy(Rshear, Rinit, sizeof(double) * 9);
+			matrix_polar_decomposition(3, Rinit, Rorth, S);
+
+			/* A rigid pose that fits the pairs badly means that the principal point
+			 * of the estimated matrix is far from the center of the image (a cropped
+			 * image, for example). Keep the sheared pose in that case. */
+			const double e_rigid = median_reprojection_error(num_points,
+				points_solve, projs_solve, Kinit, Rorth, tinit);
+
+			if (e_rigid <= 100.0) {
+				pose_ok = verify_pose(Rorth, false);
+				if (pose_ok)
+					memcpy(Rinit, Rorth, sizeof(double) * 9);
+			}
+
+			if (!pose_ok) {
+				memcpy(Rinit, Rshear, sizeof(double) * 9);
+				inliers.clear();
+				inliers_weak.clear();
+				outliers.clear();
+			}
 		}
 
-		if (num_behind >= 0.9 * num_points) {
-			printf("[FindAndVerifyCamera] Error: camera is pointing "
-				"away from scene\n");
-			return false;
+		if (!pose_ok) {
+			pose_ok = verify_pose(Rinit, true);
+			if (!pose_ok)
+				return false;
 		}
 
 		memcpy(K, Kinit, sizeof(double) * 9);
