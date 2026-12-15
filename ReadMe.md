@@ -24,12 +24,12 @@ The reconstruction has three steps. They run in this order, and a step button is
 
 1. **Image matching** — SIFT key points in every image (SiftGPU), then matching between the images.
 2. **Sparse reconstruction** — incremental SfM with bundle adjustment. It estimates the camera of each image, the focal length and the radial distortion, and the 3D points. The points appear in the window.
-3. **Dense reconstruction** — PMVS builds patches from the cameras of the sparse step, and the dense cloud replaces the sparse points.
+3. **Dense reconstruction** — PMVS builds patches from the cameras of the sparse step, and the dense cloud replaces the sparse points. The checkbox **_Dense at half resolution_** makes this step about four times faster and gives coarser points. The default is the full resolution.
 
 **The window**
 - A toolbar: New, Open, Save, the three steps, Fit, Snapshot, About.
-- A side panel: the list of images (Use, Ignore, Remove), the point settings (size, color, per-point color, number of points), and the log.
-- A status bar: the message of the last action, the progress of a running step, and the number of points.
+- A side panel: the list of images (Add, Use, Ignore, Remove), the checkbox **_Dense at half resolution_**, the point settings (point size, number of points), and the log.
+- A status bar: the message of the last action and the progress bar of a running step.
 
 **The project folder**
 A project is one file `<name>.mvsproj`. MVStudio builds the other paths from the folder of that file:
@@ -39,19 +39,19 @@ A project is one file `<name>.mvsproj`. MVStudio builds the other paths from the
   <name>.mvsproj
   <images>
   keys/    list_focal.txt, match_table.txt, one .key file for each image
-  sfm/     bundle.out and the other results of the sparse step
-  pmvs/    the inputs and the models of the dense step (dense.ply)
+  sfm/     bundle.out and bundle.ply (the cameras and the sparse points)
+  pmvs/    the inputs of PMVS (txt/, visualize/, list.rd.txt, bundle.rd.out, vis.dat,
+           pmvs_options.txt) and the results in models/ (dense.ply)
 ```
 
-The project file keeps the path of each image.
+The project file keeps the path and the ignore flag of each image, and the resolution choice of the dense step. Only files with the extension `.jpg` or `.JPG` go into a project.
 
 **Run without the interface**
-`MVStudio path/to/project.mvsproj` runs the three steps of that project, then closes the window. This mode is useful for a long job or for a script.
+`MVStudio path/to/project.mvsproj` opens the window, runs the three steps of that project, then closes the window. This mode is useful for a long job or for a script.
 
 **The log**
-- The log panel shows the result of each step and of each action.
-- The file `MVStudio.log` also gets the long text of the SfM and PMVS code. The program writes it in the folder where it starts.
-- Set the environment variable `MVSTUDIO_LOG_DETAIL=1` to also get the detail of each image and each iteration. This helps to find a fault in a step.
+- The log panel shows the result of each step and of each action, and keeps the last part of the log.
+- The file `MVStudio.log` gets the same text and the long text of the SfM and PMVS code. The program writes it in the folder where it starts and adds to it at each run; each run starts with a line that holds the date and the time.
 
 ---
 
@@ -71,7 +71,8 @@ quarantine mark once:
 All third-party libraries are in the `code/3rd_party` folder. You need:
 
 - [CMake](https://cmake.org/download/) 3.12 or newer;
-- a compiler that supports `>= C++17`.
+- a compiler that supports `>= C++17`;
+- a graphics card with OpenGL 3.2 or newer.
 
 On macOS the build targets macOS 15 or newer.
 
@@ -105,13 +106,14 @@ Don't have any experience with C/C++ programming? Have a look at [How to build M
 ### How to use MVStudio
 
 * **Create a project**
-  - Click **_New_** in the toolbar, choose a folder, and save the project file. The folder holds all the results of the reconstruction.
+  - Click **_New_** in the toolbar, choose the name and the folder of the project file, and save it. MVStudio creates the folders of the results next to that file.
   - Click **_Add_** in the side panel and choose the folder with the images. A project needs at least three images.
 
 * **Reconstruction**
-  - Click the first step button in the middle of the toolbar. Its tooltip says "Image matching (SIFT)". It is enabled when the project has enough images.
+  - Click the first step button in the middle of the toolbar. Its tooltip says "Image matching (SIFT)". It is enabled when the project has at least three images that are not ignored.
   - Click the second step button ("Sparse reconstruction (SfM)"). It is enabled when the matching is done. The sparse points appear in the window.
   - Click the third step button ("Dense reconstruction (PMVS)"). It is enabled when the sparse step is done. The dense cloud replaces the sparse points.
+  - To make the dense step faster, select **_Dense at half resolution_** in the side panel before you click it. The choice is saved in the project file.
 
 * **The image list**
   - A click on a row only selects that image; it does not move the camera.
@@ -120,9 +122,12 @@ Don't have any experience with C/C++ programming? Have a look at [How to build M
   - A change of the images clears the result of the steps, so the step buttons are disabled until the steps run again.
 
 * **The view**
-  - Drag with the left mouse button to rotate, drag with the right button to pan, and use the wheel to zoom.
+  - Drag with the left mouse button to rotate, drag with the right button to pan, and use the wheel to zoom. A click on the scene sets the pivot point, and the view turns around that point.
+  - During the sparse step, the view moves to the camera of the first image that sees points, when the first points appear. It keeps that pose while the step adds more cameras and points, and the far plane follows the cloud, so no point is clipped.
+  - The camera of each placed image is drawn as a wireframe.
   - **_Fit_** shows the whole point cloud.
-  - **_Snapshot_** saves the window as an image.
+  - **_Snapshot_** saves the window as an image, with the panel in it.
+  - `Ctrl+O` opens a `.ply` point cloud in the window, and `Ctrl+S` saves the point cloud that the window shows. The **_Save_** button of the toolbar saves the project file, not the cloud.
 
 ### Sample data
 
