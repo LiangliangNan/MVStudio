@@ -338,8 +338,8 @@ void MvsViewer::draw_about_window() {
         "computer vision.");
     ImGui::Spacing();
     ImGui::TextWrapped(
-        "The SfM implementation was taken from Noah's earlier version of bundler, and the MVS "
-        "implementation was from Yasu's CMVS.");
+        "The SfM implementation was taken from Noah's earlier version of bundler, "
+        "and the MVS implementation was from Yasu's PMVS.");
     ImGui::Spacing();
     ImGui::TextWrapped("Liangliang Nan <liangliang.nan@gmail.com>");
     ImGui::TextWrapped("https://3d.bk.tudelft.nl/liangliang/");
