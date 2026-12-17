@@ -124,7 +124,7 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	// write camera geometry in the PMVS file format 
 	const std::string& pmvs_path = project_->pmvs_dir;
 	const std::string& txt_path = project_->pmvs_txt_dir;
-	sfm::write_pmvs(pmvs_path, txt_path, list_file, bundle_file, project_->pmvs_option_file,
+	sfm::write_pmvs(txt_path, project_->pmvs_option_file,
 		images, cameras, project_->pmvs_half_resolution);
 
 	//////////////////////////////////////////////////////////////////////////

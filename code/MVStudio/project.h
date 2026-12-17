@@ -87,7 +87,6 @@ public:
 	std::string  sfm_list_file;         // <project>/keys/list_focal.txt
 	std::string  sfm_match_table_file;  // <project>/keys/match_table.txt
 	std::string  sfm_out_file;          // <project>/sfm/bundle.out
-	std::string  sfm_dump_file_base;    // prefix of the intermediate bundle files
 
 	// pmvs
 	std::string  pmvs_dir;              // <project>/pmvs

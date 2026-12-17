@@ -5,36 +5,31 @@ project(${PROJECT_NAME})
 set(${PROJECT_NAME}_HEADERS
         bundle_adjustment.h
         camera.h
-        epipolar.h
-        geometry.h
-        image_data.h
-        image_sample.h
-        keys.h
+        features.h
         match_table.h
         progress.h
-        register.h
+        reconstruction_utils.h
         sfm.h
         sfm_option.h
         sfm_util.h
+        two_view.h
+        types.h
         )
 
 set(${PROJECT_NAME}_SOURCES
         bundle_adjustment.cpp
         camera.cpp
-        epipolar.cpp
-        geometry.cpp
-        image_data.cpp
-        keys.cpp
+        features.cpp
         match_table.cpp
-        register.cpp
+        reconstruction_utils.cpp
         sfm.cpp
-        sfm_bundle_adjustment.cpp
-        sfm_file_management.cpp
-        sfm_geometric_constraints.cpp
-        sfm_matches.cpp
+        sfm_bundle.cpp
+        sfm_io.cpp
         sfm_option.cpp
-        sfm_tracks.cpp
+        sfm_pairwise.cpp
+        sfm_reconstruction.cpp
         sfm_util.cpp
+        two_view.cpp
         )
 
 

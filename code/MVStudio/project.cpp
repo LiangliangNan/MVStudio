@@ -130,8 +130,6 @@ void Project::initialize() {
 	if (!file_system::is_directory(sfm_output_dir))
 		file_system::create_directory(sfm_output_dir);
 	sfm_out_file = sfm_output_dir + "/bundle.out";
-	// The base name is a prefix only; the SfM library adds the step number and the ".out" suffix.
-	sfm_dump_file_base = "/bundle_";
 
 	// pmvs
 	// Each line builds one path and creates its folder. PMVS needs all four folders.

@@ -71,9 +71,6 @@ void SparseReconstruction::run_sfm(easy3d::PointCloud* pset,
 	option.match_table_file = project_->sfm_match_table_file;
 	// The bundle file is the result of this step; the dense step reads it.
 	option.bundle_output_file = project_->sfm_out_file;
-	option.bundle_output_base = project_->sfm_dump_file_base;
-	option.output_directory = project_->sfm_output_dir;
-	option.image_directory = project_->image_dir;
 	option.key_directory = project_->sfm_keys_dir;
 	// The recipe of the Bundler README: the focal length is soft-constrained and
 	// the radial distortion is estimated. The SfM library holds the distortion
