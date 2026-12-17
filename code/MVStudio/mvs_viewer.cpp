@@ -250,7 +250,6 @@ MvsLog::~MvsLog() {
 MvsViewer::MvsViewer()
     : MvsLog("MVStudio.log")
     , easy3d::Viewer("MVStudio")
-    , project_(nullptr)
     , working_directory_(".")
     , selected_image_(-1)
     , matching_done_(false)
@@ -400,10 +399,7 @@ void MvsViewer::cleanup() {
     release_icons();
     clear_point_cloud();
 
-    if (project_) {
-        delete project_;
-        project_ = nullptr;
-    }
+    project_.reset();
 
     Progress::instance()->set_callback(nullptr);
     Progress::terminate();
@@ -545,7 +541,7 @@ void MvsViewer::new_project() {
         return;
 
     if (!project_)
-        project_ = new Project;
+        project_ = std::make_unique<Project>();
 
     if (project_->create(file)) {
         project_file_ = file;
@@ -579,7 +575,7 @@ bool MvsViewer::open_project(const std::string& file) {
     }
 
     if (!project_)
-        project_ = new Project;
+        project_ = std::make_unique<Project>();
 
     if (!project_->load(file)) {
         set_status("Opening the project failed");
@@ -779,7 +775,7 @@ void MvsViewer::run_project(const std::string& file) {
 // the log of the same steps started by hand.
 void MvsViewer::run_project_steps() {
     with_legacy_context([this] {
-        ImageMatching matching(project_);
+        ImageMatching matching(project_.get());
         matching.apply();
     });
 
@@ -787,7 +783,7 @@ void MvsViewer::run_project_steps() {
         point_cloud_ = std::make_shared<easy3d::PointCloud>();
 
     {
-        SparseReconstruction sparse(project_);
+        SparseReconstruction sparse(project_.get());
         sparse.apply(point_cloud_.get());
     }
     load_image_cameras();
@@ -795,7 +791,7 @@ void MvsViewer::run_project_steps() {
     update_camera_scene_box();
 
     {
-        DenseReconstruction dense(project_);
+        DenseReconstruction dense(project_.get());
         dense.run_pmvs(point_cloud_.get());
     }
     update_point_model();
@@ -858,7 +854,7 @@ void MvsViewer::image_matching() {
         reset_step_state();
 
         with_legacy_context([this] {
-            ImageMatching matching(project_);
+            ImageMatching matching(project_.get());
             matching.apply();
         });
         save_project();
@@ -888,7 +884,7 @@ void MvsViewer::sparse_reconstruction() {
         // without them. The first camera of the run arrives from the SfM below.
         image_cameras_.assign(project_->images.size(), ImageCamera());
 
-        SparseReconstruction sparse(project_);
+        SparseReconstruction sparse(project_.get());
         sparse.apply(point_cloud_.get(),
             [this](const std::string& file, const sfm::camera_params_t& camera) {
                 show_first_view(file, camera);
@@ -920,7 +916,7 @@ void MvsViewer::dense_reconstruction() {
         if (!point_cloud_)
             point_cloud_ = std::make_shared<easy3d::PointCloud>();
 
-        DenseReconstruction dense(project_);
+        DenseReconstruction dense(project_.get());
         dense.run_pmvs(point_cloud_.get());
 
         // The view stays where the sparse step left it. Only the scene bounds follow the new

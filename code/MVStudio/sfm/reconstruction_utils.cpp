@@ -57,18 +57,19 @@ namespace sfm {
 
 
 	std::vector<int> refine_camera_parameters(
-		int num_points,
-		easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		camera_params_t *camera,
+		const std::vector<easy3d::dvec3> &points,
+		const std::vector<easy3d::dvec2> &projs,
+		camera_params_t &camera,
 		bool adjust_focal,
 		bool remove_outliers,
 		bool estimate_distortion,
 		double min_proj_error_threshold,
 		double max_proj_error_threshold)
 	{
+		const int num_points = (int)points.size();
 		int num_points_curr = num_points;
-		std::vector<easy3d::dvec3> points_curr(points, points + num_points);
-		std::vector<easy3d::dvec2> projs_curr(projs, projs + num_points);
+		std::vector<easy3d::dvec3> points_curr(points);
+		std::vector<easy3d::dvec2> projs_curr(projs);
 
 		std::vector<int> inliers(num_points);
 		for (int i = 0; i < num_points; i++)
@@ -77,10 +78,10 @@ namespace sfm {
 		/* First refine with the focal length fixed and no distortion. The pose is
 		 * usually close to the truth already, so this only cleans the detection
 		 * noise before the focal length is allowed to move. */
-		camera_refine(num_points_curr, points_curr.data(), projs_curr.data(), camera, 0, 0);
+		camera_refine(points_curr, projs_curr, camera, 0, 0);
 
 		while (true) {
-			camera_refine(num_points_curr, points_curr.data(), projs_curr.data(), camera,
+			camera_refine(points_curr, projs_curr, camera,
 				adjust_focal ? 1 : 0, estimate_distortion ? 1 : 0);
 
 			if (!remove_outliers)
@@ -90,7 +91,7 @@ namespace sfm {
 			double error = 0.0;
 
 			for (int i = 0; i < num_points_curr; i++) {
-				easy3d::dvec2 pr = sfm_project_final(camera, points_curr[i], 1,
+				easy3d::dvec2 pr = sfm_project_final(&camera, points_curr[i], 1,
 					estimate_distortion ? 1 : 0);
 
 				double dx = pr.x - projs_curr[i].x;
@@ -243,7 +244,9 @@ namespace sfm {
 	}
 
 
-	bool find_and_verify_camera(int num_points, easy3d::dvec3 *points_solve, easy3d::dvec2 *projs_solve,
+	bool find_and_verify_camera(
+		std::vector<easy3d::dvec3> &points_solve,
+		std::vector<easy3d::dvec2> &projs_solve,
 		double *K, double *R, double *t,
 		int image_width, int image_height,
 		double proj_estimation_threshold,
@@ -252,13 +255,15 @@ namespace sfm {
 		std::vector<int> &inliers_weak,
 		std::vector<int> &outliers)
 	{
+		const int num_points = (int)points_solve.size();
+
 		/* First, find the projection matrix */
 		double P[12];
 		int r = -1;
 
 		if (num_points >= 9) {
 			r = find_projection_3x4_ransac(num_points,
-				points_solve, projs_solve,
+				points_solve.data(), projs_solve.data(),
 				P, 4096,
 				proj_estimation_threshold);
 		}

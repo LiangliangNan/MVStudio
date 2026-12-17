@@ -364,7 +364,7 @@ protected:
 
 private:
     // the project and the point cloud
-    Project* project_;              // the open project, or nullptr when no project is open
+    std::unique_ptr<Project> project_;  // the open project; empty when no project is open
     std::string batch_project_;     // the project of run_project(), run without the user interface
     std::string project_file_;      // the path of the open project file
     std::string working_directory_; // the folder of the project, used to build the other paths

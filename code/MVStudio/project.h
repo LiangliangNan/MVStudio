@@ -41,11 +41,8 @@ struct ProjectImage {
 class Project
 {
 public:
-	Project() {}
-	~Project() {}
-
-	// The name that the user interface shows for this class.
-	static std::string title() { return "Project"; }
+	Project() = default;
+	~Project() = default;
 
 	// --------------- create -------------------
 	// Create a project from a folder of images, and save the project file.

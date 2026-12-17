@@ -238,14 +238,14 @@ namespace sfm {
 	}
 
 
-	easy3d::dvec2 sfm_project_final(camera_params_t *params, easy3d::dvec3 pt,
+	easy3d::dvec2 sfm_project_final(const camera_params_t *params, easy3d::dvec3 pt,
 		int explicit_camera_centers, int undistort)
 	{
 		double b_cam[3], b_proj[3];
 		double b[3] = { pt.x, pt.y, pt.z };
 
 		if (!explicit_camera_centers) {
-			matrix_product331(params->R, b, b_cam);
+			matrix_product331((double *)params->R, b, b_cam);
 			b_cam[0] += params->t[0];
 			b_cam[1] += params->t[1];
 			b_cam[2] += params->t[2];
@@ -255,7 +255,7 @@ namespace sfm {
 			b2[0] = b[0] - params->t[0];
 			b2[1] = b[1] - params->t[1];
 			b2[2] = b[2] - params->t[2];
-			matrix_product331(params->R, b2, b_cam);
+			matrix_product331((double *)params->R, b2, b_cam);
 		}
 
 		if (!params->known_intrinsics) {
@@ -280,7 +280,7 @@ namespace sfm {
 			double x_n = -b_cam[0] / b_cam[2];
 			double y_n = -b_cam[1] / b_cam[2];
 
-			double *k = params->k_known;
+			const double *k = params->k_known;
 			double rsq = x_n * x_n + y_n * y_n;
 			double factor = 1.0 + k[0] * rsq +
 				k[1] * rsq * rsq + k[4] * rsq * rsq * rsq;
@@ -291,7 +291,7 @@ namespace sfm {
 			double x_d = x_n * factor + dx_x;
 			double y_d = y_n * factor + dx_y;
 
-			double *K = params->K_known;
+			const double *K = params->K_known;
 			b_proj[0] = K[0] * x_d + K[1] * y_d + K[2];
 			b_proj[1] = K[4] * y_d + K[5];
 		}
@@ -403,10 +403,13 @@ namespace sfm {
 	}
 
 
-	void camera_refine(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		camera_params_t *params, int adjust_focal,
+	void camera_refine(
+		const std::vector<easy3d::dvec3> &points,
+		const std::vector<easy3d::dvec2> &projs,
+		camera_params_t &params, int adjust_focal,
 		int estimate_distortion)
 	{
+		const int num_points = (int)points.size();
 		if (num_points <= 0)
 			return;
 
@@ -414,14 +417,14 @@ namespace sfm {
 		const int cnp = (adjust_focal ? 7 : 6) + (estimate_distortion ? 2 : 0);
 
 		double cam[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-		cam[0] = params->t[0];
-		cam[1] = params->t[1];
-		cam[2] = params->t[2];
+		cam[0] = params.t[0];
+		cam[1] = params.t[1];
+		cam[2] = params.t[2];
 		if (adjust_focal)
-			cam[6] = params->f;
+			cam[6] = params.f;
 		if (estimate_distortion) {
-			cam[cnp - 2] = params->k[0];
-			cam[cnp - 1] = params->k[1];
+			cam[cnp - 2] = params.k[0];
+			cam[cnp - 1] = params.k[1];
 		}
 
 		projection_options_t options;
@@ -429,7 +432,7 @@ namespace sfm {
 		options.explicit_camera_centers = 1;
 		options.estimate_distortion = estimate_distortion;
 		options.f_scale = 1.0;
-		options.k_scale = params->k_scale;
+		options.k_scale = params.k_scale;
 
 		ceres::Problem problem;
 		problem.AddParameterBlock(cam, cnp);
@@ -445,7 +448,7 @@ namespace sfm {
 			problem.AddParameterBlock(pt, 3);
 			problem.SetParameterBlockConstant(pt);
 
-			ceres::CostFunction *cost = create_projection_cost(cnp, params, options,
+			ceres::CostFunction *cost = create_projection_cost(cnp, &params, options,
 				projs[i].x, projs[i].y);
 			problem.AddResidualBlock(cost, nullptr, cam, pt);
 		}
@@ -453,10 +456,10 @@ namespace sfm {
 		/* Soft constraint on the focal length. The weight is scaled by the number
 		 * of points, so the constraint keeps the same strength relative to the data
 		 * when the number of points changes. */
-		if (adjust_focal && params->constrained[6]) {
-			const double weight = 1.0 * num_points * params->weights[6];
+		if (adjust_focal && params.constrained[6]) {
+			const double weight = 1.0 * num_points * params.weights[6];
 			problem.AddResidualBlock(
-				new CameraConstraintCost(cnp, 6, weight, params->constraints[6]),
+				new CameraConstraintCost(cnp, 6, weight, params.constraints[6]),
 				nullptr, cam);
 		}
 
@@ -485,30 +488,30 @@ namespace sfm {
 
 		/* Copy the result back. */
 		double Rnew[9];
-		params->t[0] = cam[0];
-		params->t[1] = cam[1];
-		params->t[2] = cam[2];
-		rot_update(params->R, cam + 3, Rnew);
-		memcpy(params->R, Rnew, 9 * sizeof(double));
+		params.t[0] = cam[0];
+		params.t[1] = cam[1];
+		params.t[2] = cam[2];
+		rot_update(params.R, cam + 3, Rnew);
+		memcpy(params.R, Rnew, 9 * sizeof(double));
 
 		if (adjust_focal)
-			params->f = cam[6];
+			params.f = cam[6];
 
 		if (estimate_distortion) {
-			params->k[0] = cam[cnp - 2];
-			params->k[1] = cam[cnp - 1];
+			params.k[0] = cam[cnp - 2];
+			params.k[1] = cam[cnp - 1];
 		}
 	}
 
 
 	void bundle_adjustment(int num_pts, int num_cameras, int ncons,
-		char *vmask,
-		double *projections,
+		std::vector<char> &vmask,
+		std::vector<double> &projections,
 		int est_focal_length,
 		int undistort,
 		int explicit_camera_centers,
-		camera_params_t *init_camera_params,
-		easy3d::dvec3 *init_pts,
+		std::vector<camera_params_t> &init_camera_params,
+		std::vector<easy3d::dvec3> &init_pts,
 		int use_constraints,
 		int fix_points,
 		double eps2)
@@ -630,7 +633,7 @@ namespace sfm {
 				++observation;
 
 				ceres::CostFunction *cost = create_projection_cost(cnp,
-					init_camera_params + j, options, mx, my);
+					init_camera_params.data() + j, options, mx, my);
 				problem.AddResidualBlock(cost, nullptr,
 					cam_base + cnp * j, pt_base + 3 * i);
 			}

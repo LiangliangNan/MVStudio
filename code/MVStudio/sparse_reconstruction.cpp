@@ -5,7 +5,6 @@
 namespace file_system = easy3d::file_system;
 #include "sfm/progress.h"
 #include <easy3d/util/logging.h>
-#include <easy3d/util/stop_watch.h>
 
 
 SparseReconstruction::SparseReconstruction(Project* proj) 
@@ -47,7 +46,6 @@ bool SparseReconstruction::apply(easy3d::PointCloud* pset /* = nullptr */,
 		}
 	}
 
-	easy3d::StopWatch w;
 	run_sfm(pset, on_first_view);
 
 	return true;

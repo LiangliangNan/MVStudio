@@ -57,7 +57,7 @@ namespace sfm {
 		typedef std::vector<AdjListElem> MatchAdjList;
 
 	public:
-		MatchTable() { }
+		MatchTable() = default;
 		/* Creates a table for num_images images; every image starts with no neighbours. */
 		explicit MatchTable(int num_images);
 

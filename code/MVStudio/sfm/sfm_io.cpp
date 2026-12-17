@@ -157,10 +157,15 @@ namespace sfm {
 
 
 	void SfM::dump_output_file(const std::string& filename,
-		int num_images, int num_cameras, int num_points,
-		int* added_order, camera_params_t* cameras, easy3d::dvec3* points,
-		easy3d::ivec3* colors, std::vector<ImageKeyVector>& pt_views)
+		int num_cameras, int num_points,
+		const std::vector<int>& added_order,
+		const std::vector<camera_params_t>& cameras,
+		const std::vector<easy3d::dvec3>& points,
+		const std::vector<easy3d::ivec3>& colors,
+		const std::vector<ImageKeyVector>& pt_views)
 	{
+		const int num_images = num_of_images();
+
 		// Count the points that at least one camera sees.
 		int num_visible_points = 0;
 		for (int i = 0; i < num_points; i++) {
@@ -240,8 +245,9 @@ namespace sfm {
 
 
 	void SfM::dump_sparse_points_ply(const std::string& filename,
-		int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
-		std::vector<ImageKeyVector>& pt_views)
+		int num_points, const std::vector<easy3d::dvec3>& points,
+		const std::vector<easy3d::ivec3>& colors,
+		const std::vector<ImageKeyVector>& pt_views)
 	{
 		int num_visible_points = 0;
 		for (int i = 0; i < num_points; i++) {
@@ -278,8 +284,9 @@ namespace sfm {
 
 
 	void SfM::fill_point_cloud(easy3d::PointCloud* pset,
-		int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
-		std::vector<ImageKeyVector>& pt_views)
+		int num_points, const std::vector<easy3d::dvec3>& points,
+		const std::vector<easy3d::ivec3>& colors,
+		const std::vector<ImageKeyVector>& pt_views)
 	{
 		if (!pset)
 			return;

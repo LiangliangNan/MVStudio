@@ -69,15 +69,15 @@ namespace file_system = easy3d::file_system;
 		LOG(DETAIL) << "Adjusting cameras " << i_best << " and " << j_best << std::endl;
 
 		int curr_num_pts = setup_initial_camera_pair(i_best, j_best,
-			cameras.data(), points.data(), colors.data(), pt_views);
+			cameras, points, colors, pt_views);
 
 		/* Run sfm for the first time. start_camera = 0 keeps the first camera
 		 * fixed, so the gauge (position and scale) is set here. */
 		run_bundle_adjustment(curr_num_pts, 2, 0, false,
-			cameras.data(), points.data(), added_order.data(), colors.data(), pt_views);
+			cameras, points, added_order, colors, pt_views);
 		LOG(DETAIL) << "focal lengths: " << cameras[0].f << ", " << cameras[1].f << std::endl;
 
-		fill_point_cloud(pset, curr_num_pts, points.data(), colors.data(), pt_views);
+		fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
 
 		// The first points exist. A viewer can look at them from the camera of an image
 		// that sees them, and keep that view for the rest of the run.
@@ -95,7 +95,7 @@ namespace file_system = easy3d::file_system;
 			progress.notify(curr_num_cameras);
 
 			int max_matches = 0;
-			find_camera_with_most_matches(curr_num_cameras, added_order.data(),
+			find_camera_with_most_matches(curr_num_cameras, added_order,
 				max_matches, pt_views);
 
 			/* Too few matches to the model means the image cannot be placed
@@ -106,7 +106,7 @@ namespace file_system = easy3d::file_system;
 			/* Find all images with 75% of the matches of the maximum. */
 			const int nMatches = static_cast<int>(std::lround(0.75 * max_matches));
 			std::vector<int> image_set = find_cameras_with_n_matches(nMatches,
-				curr_num_cameras, added_order.data(), pt_views);
+				curr_num_cameras, added_order, pt_views);
 
 			const int num_added_images = (int)image_set.size();
 
@@ -121,7 +121,7 @@ namespace file_system = easy3d::file_system;
 				camera_params_t camera_new = bundle_initialize_image(
 					image_data_[next_idx],
 					next_idx, curr_num_cameras + image_count,
-					points.data(), pt_views, &success);
+					points, pt_views, success);
 
 				if (success) {
 					cameras[curr_num_cameras + image_count] = camera_new;
@@ -135,17 +135,16 @@ namespace file_system = easy3d::file_system;
 			curr_num_cameras += image_count;
 
 			curr_num_pts = bundle_adjust_add_all_new_points(curr_num_pts, curr_num_cameras,
-				added_order.data(), cameras.data(),
-				points.data(), colors.data(), pt_views);
+				added_order, cameras, points, colors, pt_views);
 
 			if (!option_.skip_full_bundle) {
 				/* Run sfm again to update parameters */
 				run_bundle_adjustment(curr_num_pts, curr_num_cameras, 0, false,
-					cameras.data(), points.data(), added_order.data(), colors.data(), pt_views);
+					cameras, points, added_order, colors, pt_views);
 
 				/* Remove badly conditioned points */
 				remove_bad_points(curr_num_pts,
-					added_order.data(), cameras.data(), points.data(), colors.data(), pt_views);
+					added_order, cameras, points, colors, pt_views);
 
 				for (int i = 0; i < curr_num_cameras; i++) {
 					LOG(DETAIL) << "focal length for image [" << i << "]("
@@ -154,7 +153,7 @@ namespace file_system = easy3d::file_system;
 				}
 			}
 
-			fill_point_cloud(pset, curr_num_pts, points.data(), colors.data(), pt_views);
+			fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
 		}
 
 		const double sfm_time = w.elapsed_seconds();
@@ -163,13 +162,13 @@ namespace file_system = easy3d::file_system;
 		LOG(DETAIL) << "saving results..." << std::endl;
 		w.start();
 		dump_output_file(option_.bundle_output_file,
-			num_images, curr_num_cameras, curr_num_pts,
-			added_order.data(), cameras.data(), points.data(), colors.data(), pt_views);
+			curr_num_cameras, curr_num_pts,
+			added_order, cameras, points, colors, pt_views);
 
 		// The same points as a cloud that a viewer opens, in the folder of the bundle
 		// file: <bundle>.ply next to <bundle>.out.
 		dump_sparse_points_ply(file_system::replace_extension(option_.bundle_output_file, "ply"),
-			curr_num_pts, points.data(), colors.data(), pt_views);
+			curr_num_pts, points, colors, pt_views);
 
 		LOG(DETAIL) << "saving results done. Time: " << w.elapsed_seconds() << std::endl;
 
@@ -214,7 +213,8 @@ namespace file_system = easy3d::file_system;
 
 
 	/* True when the image already has a camera slot. */
-	bool SfM::is_camera_added(int image, int num_cameras, const int *added_order) const
+	bool SfM::is_camera_added(int image, int num_cameras,
+		const std::vector<int> &added_order) const
 	{
 		for (int j = 0; j < num_cameras; j++) {
 			if (added_order[j] == image)
@@ -253,7 +253,7 @@ namespace file_system = easy3d::file_system;
 	 * count to max_matches. Skips the images that already have a camera and the
 	 * images marked as ignored. */
 	void SfM::find_camera_with_most_matches(int num_cameras,
-		int *added_order, int &max_matches,
+		const std::vector<int> &added_order, int &max_matches,
 		const std::vector<ImageKeyVector> &pt_views)
 	{
 		max_matches = 0;
@@ -278,7 +278,7 @@ namespace file_system = easy3d::file_system;
 
 	/* Find all cameras with at least N matches to existing points. */
 	std::vector<int> SfM::find_cameras_with_n_matches(int n,
-		int num_cameras, int *added_order,
+		int num_cameras, const std::vector<int> &added_order,
 		const std::vector<ImageKeyVector> &pt_views)
 	{
 		std::vector<int> image_set;
@@ -387,8 +387,9 @@ namespace file_system = easy3d::file_system;
 	/* Set up the initial camera pair and triangulate their matches. The first
 	 * camera is put at the origin with an identity rotation. */
 	int SfM::setup_initial_camera_pair(int i_best, int j_best,
-		camera_params_t *cameras,
-		easy3d::dvec3 *points, easy3d::ivec3 *colors,
+		std::vector<camera_params_t> &cameras,
+		std::vector<easy3d::dvec3> &points,
+		std::vector<easy3d::ivec3> &colors,
 		std::vector<ImageKeyVector> &pt_views)
 	{
 		/* Load the keys for the images */
@@ -404,8 +405,8 @@ namespace file_system = easy3d::file_system;
 
 		initialize_camera_parameters(image_data_[i_best], cameras[0]);
 		initialize_camera_parameters(image_data_[j_best], cameras[1]);
-		set_camera_constraints(cameras + 0);
-		set_camera_constraints(cameras + 1);
+		set_camera_constraints(cameras[0]);
+		set_camera_constraints(cameras[1]);
 
 		/* Put first camera at origin: identity rotation and zero translation.
 		 * The bundle keeps this camera fixed through start_camera = 0. */
@@ -443,8 +444,8 @@ namespace file_system = easy3d::file_system;
 		}
 
 		if (option_.constrain_focal) {
-			set_focal_constraint(image_data_[i_best], cameras + 0);
-			set_focal_constraint(image_data_[j_best], cameras + 1);
+			set_focal_constraint(image_data_[i_best], cameras[0]);
+			set_focal_constraint(image_data_[j_best], cameras[1]);
 		}
 
 		/* Set up the initial 3D points */
@@ -518,12 +519,11 @@ namespace file_system = easy3d::file_system;
 	 * camera, or a default camera when the pose fails. */
 	camera_params_t SfM::bundle_initialize_image(ImageData &data,
 		int image_idx, int camera_idx,
-		easy3d::dvec3 *points,
+		const std::vector<easy3d::dvec3> &points,
 		std::vector<ImageKeyVector> &pt_views,
-		bool *success_out)
+		bool &success)
 	{
-		if (success_out)
-			*success_out = true;
+		success = true;
 
 		/* Load the keys */
 		data.load_keys();
@@ -563,8 +563,7 @@ namespace file_system = easy3d::file_system;
 		/* Too few known points: skip this image. It may be tried again after
 		 * the next round, when the model has more points. */
 		if (num_pts_solve < option_.min_num_feat_matches) {
-			if (success_out)
-				*success_out = false;
+			success = false;
 			data.unload_keys();
 			return camera_params_t();
 		}
@@ -572,17 +571,18 @@ namespace file_system = easy3d::file_system;
 		/* Solve for the camera position */
 		double Kinit[9], Rinit[9], tinit[3];
 		std::vector<int> inliers, inliers_weak, outliers;
-		const bool success = find_and_verify_camera(num_pts_solve,
-			points_solve.data(), projs_solve.data(),
+		points_solve.resize(num_pts_solve);
+		projs_solve.resize(num_pts_solve);
+		const bool found = find_and_verify_camera(
+			points_solve, projs_solve,
 			Kinit, Rinit, tinit,
 			data.width(), data.height(),
 			option_.projection_estimation_threshold,
 			16.0 * option_.projection_estimation_threshold,
 			inliers, inliers_weak, outliers);
 
-		if (!success) {
-			if (success_out)
-				*success_out = false;
+		if (!found) {
+			success = false;
 			data.unload_keys();
 			return camera_params_t();
 		}
@@ -599,7 +599,7 @@ namespace file_system = easy3d::file_system;
 		matrix_scale(3, 1, camera_new.t, -1.0, camera_new.t);
 
 		/* Set up the new focal length */
-		set_camera_constraints(&camera_new);
+		set_camera_constraints(camera_new);
 
 		if (option_.fixed_focal_length) {
 			camera_new.f = option_.init_focal_length;
@@ -616,7 +616,7 @@ namespace file_system = easy3d::file_system;
 			if (ratio < 1.4) {
 				camera_new.f = data.init_focal;
 				if (option_.constrain_focal)
-					set_focal_constraint(data, &camera_new);
+					set_focal_constraint(data, camera_new);
 			}
 			else {
 				camera_new.f = 0.5 * (Kinit[0] + Kinit[4]);
@@ -638,8 +638,8 @@ namespace file_system = easy3d::file_system;
 			keys_final[i] = keys_solve[inliers_weak[i]];
 		}
 
-		inliers = refine_camera_parameters(num_inliers,
-			points_final.data(), projs_final.data(), &camera_new,
+		inliers = refine_camera_parameters(
+			points_final, projs_final, camera_new,
 			!option_.fixed_focal_length, true,
 			option_.estimate_distortion,
 			option_.min_proj_error_threshold,
@@ -648,8 +648,7 @@ namespace file_system = easy3d::file_system;
 		/* A camera with fewer than 8 inliers, or with a focal length smaller
 		 * than a tenth of the image width, is not usable. */
 		if ((int)inliers.size() < 8 || camera_new.f < 0.1 * data.width()) {
-			if (success_out)
-				*success_out = false;
+			success = false;
 			data.unload_keys();
 			return camera_params_t();
 		}
@@ -705,7 +704,8 @@ namespace file_system = easy3d::file_system;
 	/* Triangulate a subtrack from its views. Returns the 3D point and its RMS
 	 * reprojection error in pixels through error. */
 	easy3d::dvec3 SfM::triangulate_n_views(const ImageKeyVector &views,
-		int *added_order, camera_params_t *cameras,
+		const std::vector<int> &added_order,
+		const std::vector<camera_params_t> &cameras,
 		double &error)
 	{
 		const int num_views = (int)views.size();
@@ -734,10 +734,11 @@ namespace file_system = easy3d::file_system;
 			pv[i] = easy3d::dvec2(-p_n[0], -p_n[1]);
 			pv[i] = undistort_normalized_point(pv[i], cameras[camera_idx]);
 
-			camera_params_t *cam = cameras + camera_idx;
+			const camera_params_t &cam = cameras[camera_idx];
 
-			memcpy(Rs.data() + 9 * i, cam->R, 9 * sizeof(double));
-			matrix_product(3, 3, 3, 1, cam->R, cam->t, ts.data() + 3 * i);
+			memcpy(Rs.data() + 9 * i, cam.R, 9 * sizeof(double));
+			double cam_t[3] = { cam.t[0], cam.t[1], cam.t[2] };
+			matrix_product(3, 3, 3, 1, Rs.data() + 9 * i, cam_t, ts.data() + 3 * i);
 			matrix_scale(3, 1, ts.data() + 3 * i, -1.0, ts.data() + 3 * i);
 		}
 
@@ -750,7 +751,7 @@ namespace file_system = easy3d::file_system;
 			const int key_idx = views[i].second;
 			Keypoint &key = get_key(image_idx, key_idx);
 
-			const easy3d::dvec2 pr = sfm_project_final(cameras + camera_idx, pt,
+			const easy3d::dvec2 pr = sfm_project_final(cameras.data() + camera_idx, pt,
 				1, option_.estimate_distortion ? 1 : 0);
 
 			const double dx = pr.x - key.x;

@@ -29,6 +29,8 @@ namespace file_system = easy3d::file_system;
 #include "../../3rd_party/SiftGPU/SiftMatch.h"
 
 #include <algorithm>
+#include <array>
+#include <memory>
 
 
 /**
@@ -115,7 +117,7 @@ void ImageMatching::extract_key_points() {
 		return;
 	}
 
-	SiftGPU* sift = CreateNewSiftGPU();
+	std::unique_ptr<SiftGPU> sift(CreateNewSiftGPU());
 
 	//Create a context for computation, and SiftGPU will be initialized automatically 
 	//The same context can be used by SiftMatchGPU.
@@ -148,7 +150,6 @@ void ImageMatching::extract_key_points() {
 	for (std::size_t i = 0; i < project_->images.size(); ++i) {
 		if (progress.is_canceled()) {
 			image_features.clear();
-			delete sift;
 			return;
 		}
 		if (project_->images[i].ignored)
@@ -207,8 +208,6 @@ void ImageMatching::extract_key_points() {
 		progress.next();
 	}
 
-
-	delete sift;
 }
 
 
@@ -237,7 +236,7 @@ void ImageMatching::match_key_points() {
 		return;
 	}
 
-	SiftMatchGPU* matcher = new SiftMatchGPU;
+	std::unique_ptr<SiftMatchGPU> matcher = std::make_unique<SiftMatchGPU>();
 
 	//Before initialization, you can choose between GLSL, and CUDA(if compiled). 
 	//matcher->SetLanguage(SiftMatchGPU::SIFTMATCH_CUDA); // +i for the (i+1)-th device
@@ -265,7 +264,6 @@ void ImageMatching::match_key_points() {
 				continue;
 
 			if (progress.is_canceled()) {
-				delete matcher;
 				return;
 			}
 
@@ -283,9 +281,9 @@ void ImageMatching::match_key_points() {
  
 			// The default thresholds of SiftMatchGPU apply (see SiftGPU.h).
 			// match_buf[k] is the pair (key index in image i, key index in image j).
-            int(*match_buf)[2] = new int[num1][2];
+            std::vector<std::array<int, 2>> match_buf(num1);
 			//use the default thresholds. Check the declaration in SiftGPU.h
-			int num_match = matcher->GetSiftMatch(num1, match_buf);
+			int num_match = matcher->GetSiftMatch(num1, reinterpret_cast<int(*)[2]>(match_buf.data()));
 			output << i << "   " << j << std::endl << num_match << std::endl;
 
 			//enumerate all the feature matches
@@ -300,13 +298,10 @@ void ImageMatching::match_key_points() {
 			}
 			output << std::endl;   // the empty line closes the record
 
-			delete[] match_buf;
-
 			progress.next();
 		}
 	}
 
 	// The keys are no longer needed: the match table holds the indices.
 	image_features.clear();
-	delete matcher;
 }

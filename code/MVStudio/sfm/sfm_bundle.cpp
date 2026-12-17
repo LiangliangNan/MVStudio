@@ -31,8 +31,10 @@ namespace sfm {
 	 * points and pt_views in place. A removed point gets an empty view list, and
 	 * its keys get extra = -2. */
 	double SfM::run_bundle_adjustment(int num_pts, int num_cameras, int start_camera,
-		bool fix_points, camera_params_t *init_camera_params,
-		easy3d::dvec3 *init_pts, int *added_order, easy3d::ivec3 *colors,
+		bool fix_points, std::vector<camera_params_t> &init_camera_params,
+		std::vector<easy3d::dvec3> &init_pts,
+		const std::vector<int> &added_order,
+		std::vector<easy3d::ivec3> &colors,
 		std::vector<ImageKeyVector> &pt_views, double eps2, bool remove_outliers)
 	{
 		int num_outliers = 0;
@@ -98,10 +100,10 @@ namespace sfm {
 			const bool fixed_focal = option_.fixed_focal_length;
 
 			easy3d::StopWatch w;
-			bundle_adjustment(nz_count, num_cameras, start_camera, vmask.data(), projections.data(),
+			bundle_adjustment(nz_count, num_cameras, start_camera, vmask, projections,
 				fixed_focal ? 0 : 1,
 				option_.estimate_distortion ? 1 : 0, 1,
-				init_camera_params, nz_pts.data(),
+				init_camera_params, nz_pts,
 				option_.constrain_focal ? 1 : 0,
 				fix_points ? 1 : 0, eps2);
 
@@ -228,8 +230,7 @@ namespace sfm {
 				for (int i = 0; i < (int)outliers.size(); i++) {
 					const int idx = outliers[i];
 
-					if (colors != NULL)
-						colors[idx] = easy3d::ivec3(0x0, 0x0, 0xff);
+					colors[idx] = easy3d::ivec3(0x0, 0x0, 0xff);
 
 					const int num_views = (int)pt_views[idx].size();
 					for (int j = 0; j < num_views; j++) {
@@ -270,8 +271,10 @@ namespace sfm {
 	/* Triangulate the tracks that the registered cameras see but that own no 3D
 	 * point yet. Returns the new number of points. */
 	int SfM::bundle_adjust_add_all_new_points(int num_points, int num_cameras,
-		int *added_order, camera_params_t *cameras,
-		easy3d::dvec3 *points, easy3d::ivec3 *colors,
+		const std::vector<int> &added_order,
+		const std::vector<camera_params_t> &cameras,
+		std::vector<easy3d::dvec3> &points,
+		std::vector<easy3d::ivec3> &colors,
 		std::vector<ImageKeyVector> &pt_views,
 		double max_reprojection_error, int min_views)
 	{
@@ -435,14 +438,16 @@ namespace sfm {
 	/* Remove the points whose largest ray angle is below half of the option
 	 * ray_angle_threshold. Returns the number of removed points. */
 	int SfM::remove_bad_points(int num_points,
-		int *added_order, camera_params_t *cameras,
-		easy3d::dvec3 *points, easy3d::ivec3 *colors,
+		const std::vector<int> &added_order,
+		const std::vector<camera_params_t> &cameras,
+		const std::vector<easy3d::dvec3> &points,
+		std::vector<easy3d::ivec3> &colors,
 		std::vector<ImageKeyVector> &pt_views)
 	{
 		int num_pruned = 0;
 
 		for (int i = 0; i < num_points; i++) {
-			double *pos = points[i].data();
+			double pos[3] = { points[i].x, points[i].y, points[i].z };
 			const int num_views = (int)pt_views[i].size();
 
 			if (num_views == 0)
@@ -452,16 +457,18 @@ namespace sfm {
 			for (int j = 0; j < num_views; j++) {
 				const int v1 = pt_views[i][j].first;
 
+				double t1[3] = { cameras[v1].t[0], cameras[v1].t[1], cameras[v1].t[2] };
 				double r1[3];
-				matrix_diff(3, 1, 3, 1, pos, cameras[v1].t, r1);
+				matrix_diff(3, 1, 3, 1, pos, t1, r1);
 				double norm = matrix_norm(3, 1, r1);
 				matrix_scale(3, 1, r1, 1.0 / norm, r1);
 
 				for (int k = j + 1; k < num_views; k++) {
 					const int v2 = pt_views[i][k].first;
 
+					double t2[3] = { cameras[v2].t[0], cameras[v2].t[1], cameras[v2].t[2] };
 					double r2[3];
-					matrix_diff(3, 1, 3, 1, pos, cameras[v2].t, r2);
+					matrix_diff(3, 1, 3, 1, pos, t2, r2);
 					norm = matrix_norm(3, 1, r2);
 					matrix_scale(3, 1, r2, 1.0 / norm, r2);
 
@@ -486,8 +493,7 @@ namespace sfm {
 
 				pt_views[i].clear();
 
-				if (colors != NULL)
-					colors[i] = easy3d::ivec3(0x0, 0x0, 0xff);
+				colors[i] = easy3d::ivec3(0x0, 0x0, 0xff);
 
 				num_pruned++;
 			}
@@ -500,27 +506,27 @@ namespace sfm {
 
 
 	/* Hold the two radial distortion terms near zero, as Bundler does. */
-	void SfM::set_camera_constraints(camera_params_t *params) {
+	void SfM::set_camera_constraints(camera_params_t &params) {
 		if (!option_.estimate_distortion)
 			return;
 
-		params->constrained[7] = 1;
-		params->constrained[8] = 1;
-		params->constraints[7] = 0.0;
-		params->constraints[8] = 0.0;
-		params->weights[7] = 1.0e2;
-		params->weights[8] = 1.0e2;
+		params.constrained[7] = 1;
+		params.constrained[8] = 1;
+		params.constraints[7] = 0.0;
+		params.constraints[8] = 0.0;
+		params.weights[7] = 1.0e2;
+		params.weights[8] = 1.0e2;
 	}
 
 
 	/* Hold the focal length near its initial value. */
-	void SfM::set_focal_constraint(const ImageData &data, camera_params_t *params) {
+	void SfM::set_focal_constraint(const ImageData &data, camera_params_t &params) {
 		if (option_.constrain_focal_weight <= 0.0 || data.init_focal <= 0.0)
 			return;
 
-		params->constrained[6] = 1;
-		params->constraints[6] = data.init_focal;
-		params->weights[6] = option_.constrain_focal_weight;
+		params.constrained[6] = 1;
+		params.constraints[6] = data.init_focal;
+		params.weights[6] = option_.constrain_focal_weight;
 	}
 
 }

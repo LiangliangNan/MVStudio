@@ -24,11 +24,8 @@ namespace easy3d { class PointCloud; }
 class SparseReconstruction {
 public:
 	// project must stay alive while this object is used; the pointer is not owned.
-	SparseReconstruction(Project* proj);
+	explicit SparseReconstruction(Project* proj);
 	virtual ~SparseReconstruction();
-
-	// The name that the user interface shows for this class.
-	static std::string title() { return "SparseRecon"; }
 
 	// Check the inputs, then run the whole SfM. When pset is not null, the class fills it
 	// with the 3D points. 'on_first_view' is called once, when the first points exist, with

@@ -27,7 +27,6 @@ namespace sfm {
 	 * Refines one camera on the points it sees, and drops the points that reproject
 	 * too far.
 	 *
-	 * num_points: number of candidate points.
 	 * points, projs: the 3D points and their observed positions in this image.
 	 * camera: in and out; the camera to refine.
 	 * adjust_focal, estimate_distortion: as in camera_refine().
@@ -37,9 +36,9 @@ namespace sfm {
 	 * Returns the indices (into points) of the points that stay.
 	 */
 	std::vector<int> refine_camera_parameters(
-		int num_points,
-		easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		camera_params_t *camera,
+		const std::vector<easy3d::dvec3> &points,
+		const std::vector<easy3d::dvec2> &projs,
+		camera_params_t &camera,
 		bool adjust_focal,
 		bool remove_outliers,
 		bool estimate_distortion,
@@ -50,8 +49,7 @@ namespace sfm {
 	 * Finds the pose of a new camera from points with known 3D positions, and
 	 * separates the good matches from the bad ones.
 	 *
-	 * points_solve: the 3D points. projs_solve: their observed positions in the new
-	 * image.
+	 * points_solve: the 3D points. projs_solve: their observed positions in the new image.
 	 * K, R, t: output; the intrinsic matrix and the pose.
 	 * image_width, image_height: the size of the image in pixels.
 	 * proj_estimation_threshold: inlier distance in pixels for the first test.
@@ -59,7 +57,9 @@ namespace sfm {
 	 * inliers, inliers_weak, outliers: output index lists.
 	 * Returns true when a valid pose is found.
 	 */
-	bool find_and_verify_camera(int num_points, easy3d::dvec3 *points_solve, easy3d::dvec2 *projs_solve,
+	bool find_and_verify_camera(
+		std::vector<easy3d::dvec3> &points_solve,
+		std::vector<easy3d::dvec2> &projs_solve,
 		double *K, double *R, double *t,
 		int image_width, int image_height,
 		double proj_estimation_threshold,

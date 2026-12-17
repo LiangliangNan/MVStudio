@@ -22,6 +22,7 @@
 
 #include "camera.h"
 #include <easy3d/core/types.h>
+#include <vector>
 
 
 namespace sfm {
@@ -49,7 +50,7 @@ namespace sfm {
 	 * pt is the 3D point. undistort = 1 applies the distortion. Returns the pixel
 	 * position with the origin at the image centre.
 	 */
-	easy3d::dvec2 sfm_project_final(camera_params_t *params, easy3d::dvec3 pt,
+	easy3d::dvec2 sfm_project_final(const camera_params_t *params, easy3d::dvec3 pt,
 		int explicit_camera_centers, int undistort);
 
 	/*
@@ -72,13 +73,13 @@ namespace sfm {
 	 * eps2: stopping tolerance of the solver.
 	 */
 	void bundle_adjustment(int num_pts, int num_cameras, int ncons,
-		char *vmask,
-		double *projections,
+		std::vector<char> &vmask,
+		std::vector<double> &projections,
 		int est_focal_length,
 		int undistort,
 		int explicit_camera_centers,
-		camera_params_t *init_camera_params,
-		easy3d::dvec3 *init_pts,
+		std::vector<camera_params_t> &init_camera_params,
+		std::vector<easy3d::dvec3> &init_pts,
 		int use_constraints,
 		int fix_points,
 		double eps2);
@@ -86,7 +87,6 @@ namespace sfm {
 	/*
 	 * Refine the position of a single camera.
 	 *
-	 * num_points: number of points that the camera sees.
 	 * points: the 3D points (world frame).
 	 * projs: the observed positions of those points in this image, in pixels,
 	 *   with the origin at the image centre.
@@ -95,8 +95,10 @@ namespace sfm {
 	 * adjust_focal: 1 to refine the focal length, 0 to keep it.
 	 * estimate_distortion: 1 to refine k[0] and k[1].
 	 */
-	void camera_refine(int num_points, easy3d::dvec3 *points, easy3d::dvec2 *projs,
-		camera_params_t *params, int adjust_focal,
+	void camera_refine(
+		const std::vector<easy3d::dvec3> &points,
+		const std::vector<easy3d::dvec2> &projs,
+		camera_params_t &params, int adjust_focal,
 		int estimate_distortion);
 
 }

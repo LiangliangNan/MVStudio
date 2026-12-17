@@ -23,11 +23,8 @@ namespace easy3d { class PointCloud; }
 class DenseReconstruction {
 public:
 	// project must stay alive while this object is used; the pointer is not owned.
-	DenseReconstruction(Project* proj);
+	explicit DenseReconstruction(Project* proj);
 	virtual ~DenseReconstruction();
-
-	// The name that the user interface shows for this class.
-	static std::string title() { return "DenseRecon"; }
 
 	// Convert the bundle file, run PMVS, and fill pset with the points when it is not
 	// null. Returns false when the project is invalid or the bundle file is missing.

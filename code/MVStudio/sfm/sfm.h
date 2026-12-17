@@ -47,11 +47,8 @@ namespace sfm {
 	{
 	public:
 		/* Store the options. No file is read and no work starts here. */
-		SfM(SfmOption opt);
+		explicit SfM(SfmOption opt);
 		~SfM();
-
-		/* The name of the class, used by the user interface. */
-		static std::string title() { return "SfM"; }
 
 		/* Run the whole pipeline. On return, 'pset' is filled with the computed
 		 * sparse point cloud when it is not null, and the bundle file is written.
@@ -81,20 +78,25 @@ namespace sfm {
 		/* Write one bundle file. 'added_order' maps a camera slot to an image index;
 		 * an image that is not registered gets a zero camera. */
 		void dump_output_file(const std::string& filename,
-			int num_images, int num_cameras, int num_points, int* added_order,
-			camera_params_t* cameras, easy3d::dvec3* points, easy3d::ivec3* colors,
-			std::vector<ImageKeyVector>& pt_views);
+			int num_cameras, int num_points,
+			const std::vector<int>& added_order,
+			const std::vector<camera_params_t>& cameras,
+			const std::vector<easy3d::dvec3>& points,
+			const std::vector<easy3d::ivec3>& colors,
+			const std::vector<ImageKeyVector>& pt_views);
 
 		/* Write the sparse points as a colored point cloud, with the same points as
 		 * the bundle file. */
 		void dump_sparse_points_ply(const std::string& filename,
-			int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
-			std::vector<ImageKeyVector>& pt_views);
+			int num_points, const std::vector<easy3d::dvec3>& points,
+			const std::vector<easy3d::ivec3>& colors,
+			const std::vector<ImageKeyVector>& pt_views);
 
 		/* Fill the cloud of the viewer with the points that at least one camera sees. */
 		void fill_point_cloud(easy3d::PointCloud* pset,
-			int num_points, easy3d::dvec3* points, easy3d::ivec3* colors,
-			std::vector<ImageKeyVector>& pt_views);
+			int num_points, const std::vector<easy3d::dvec3>& points,
+			const std::vector<easy3d::ivec3>& colors,
+			const std::vector<ImageKeyVector>& pt_views);
 
 		// ----------- matches, two-view geometry and tracks (sfm_pairwise.cpp) ------------
 
@@ -144,7 +146,8 @@ namespace sfm {
 		void run_sfm(easy3d::PointCloud* pset);
 
 		/* True when the image already has a camera slot. */
-		bool is_camera_added(int image, int num_cameras, const int *added_order) const;
+		bool is_camera_added(int image, int num_cameras,
+			const std::vector<int> &added_order) const;
 		/* Count the tracks of an image that already own a 3D point. */
 		int count_existing_matches(int image,
 			const std::vector<ImageKeyVector> &pt_views) const;
@@ -152,12 +155,12 @@ namespace sfm {
 		/* Find the camera with the most matches to existing points and write the
 		 * count to max_matches. */
 		void find_camera_with_most_matches(int num_cameras,
-			int *added_order, int &max_matches,
+			const std::vector<int> &added_order, int &max_matches,
 			const std::vector<ImageKeyVector> &pt_views);
 
 		/* Find all cameras with at least N matches to existing points. */
 		std::vector<int> find_cameras_with_n_matches(int n,
-			int num_cameras, int *added_order,
+			int num_cameras, const std::vector<int> &added_order,
 			const std::vector<ImageKeyVector> &pt_views);
 
 		/* Pick a good initial pair of cameras to bootstrap the reconstruction. */
@@ -166,16 +169,17 @@ namespace sfm {
 
 		/* Set up the initial camera pair and triangulate their matches. */
 		int setup_initial_camera_pair(int i_best, int j_best,
-			camera_params_t *cameras,
-			easy3d::dvec3 *points, easy3d::ivec3 *colors,
+			std::vector<camera_params_t> &cameras,
+			std::vector<easy3d::dvec3> &points,
+			std::vector<easy3d::ivec3> &colors,
 			std::vector<ImageKeyVector> &pt_views);
 
 		/* Estimate the pose of one image from the 3D points it sees. */
 		camera_params_t bundle_initialize_image(ImageData &data,
 			int image_idx, int camera_idx,
-			easy3d::dvec3 *points,
+			const std::vector<easy3d::dvec3> &points,
 			std::vector<ImageKeyVector> &pt_views,
-			bool *success_out = NULL);
+			bool &success);
 
 		/* Solve the relative pose of two images from their matches. */
 		bool estimate_relative_pose2(int i1, int i2,
@@ -183,7 +187,8 @@ namespace sfm {
 
 		/* Triangulate a subtrack from its views. The cameras hold their centres in t. */
 		easy3d::dvec3 triangulate_n_views(const ImageKeyVector &views,
-			int *added_order, camera_params_t *cameras,
+			const std::vector<int> &added_order,
+			const std::vector<camera_params_t> &cameras,
 			double &error);
 
 		// ----------- bundle adjustment (sfm_bundle.cpp) ------------
@@ -191,29 +196,35 @@ namespace sfm {
 		/* Optimize cameras and points, then remove outliers and repeat.
 		 * Returns the average reprojection error in pixels. */
 		double run_bundle_adjustment(int num_pts, int num_cameras, int start_camera,
-			bool fix_points, camera_params_t *init_camera_params,
-			easy3d::dvec3 *init_pts, int *added_order, easy3d::ivec3 *colors,
+			bool fix_points, std::vector<camera_params_t> &init_camera_params,
+			std::vector<easy3d::dvec3> &init_pts,
+			const std::vector<int> &added_order,
+			std::vector<easy3d::ivec3> &colors,
 			std::vector<ImageKeyVector> &pt_views, double eps2 = 1.0e-12,
 			bool remove_outliers = true);
 
 		/* Triangulate the tracks that are not in the model yet. */
 		int bundle_adjust_add_all_new_points(int num_points, int num_cameras,
-			int *added_order, camera_params_t *cameras,
-			easy3d::dvec3 *points, easy3d::ivec3 *colors,
+			const std::vector<int> &added_order,
+			const std::vector<camera_params_t> &cameras,
+			std::vector<easy3d::dvec3> &points,
+			std::vector<easy3d::ivec3> &colors,
 			std::vector<ImageKeyVector> &pt_views,
 			double max_reprojection_error = 16.0,
 			int min_views = 2);
 
 		/* Drop points whose largest ray angle is too small. */
 		int remove_bad_points(int num_points,
-			int *added_order, camera_params_t *cameras,
-			easy3d::dvec3 *points, easy3d::ivec3 *colors,
+			const std::vector<int> &added_order,
+			const std::vector<camera_params_t> &cameras,
+			const std::vector<easy3d::dvec3> &points,
+			std::vector<easy3d::ivec3> &colors,
 			std::vector<ImageKeyVector> &pt_views);
 
 		/* Hold the radial distortion coefficients near zero. */
-		void set_camera_constraints(camera_params_t *params);
+		void set_camera_constraints(camera_params_t &params);
 		/* Hold the focal length near the initial value of the image. */
-		void set_focal_constraint(const ImageData &data, camera_params_t *params);
+		void set_focal_constraint(const ImageData &data, camera_params_t &params);
 
 	private:
 		SfmOption				option_;

@@ -22,11 +22,8 @@ class Project;
 class ImageMatching {
 public:
 	/** @brief Makes a worker for a project. @param proj The project. It must stay alive. */
-	ImageMatching(Project* proj);
+	explicit ImageMatching(Project* proj);
 	virtual ~ImageMatching();
-
-	/** @brief The name of this step, as the log and the progress bar show it. */
-	static std::string title() { return "ImageMatching"; }
 
 	/**
 	 * @brief Runs the whole step: extraction, then matching.
