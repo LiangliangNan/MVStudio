@@ -13,7 +13,7 @@ You give MVStudio a set of images of one object or one place. MVStudio finds the
 The user interface uses [ImGui](https://github.com/ocornut/imgui); the data structures and the rendering use [Easy3D](https://github.com/LiangliangNan/Easy3D). Both are in the `code/3rd_party` folder.
 
 <p align="center"> 
-     <img src="mvstudio.jpg" width="600"> 
+     <img src="mvstudio.png" width="600"> 
 </p>
 
 ---
