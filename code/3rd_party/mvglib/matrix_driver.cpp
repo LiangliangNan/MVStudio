@@ -15,13 +15,13 @@ extern "C" {
         Map<Matrix<double, Dynamic, Dynamic, RowMajor>> matA(A, m, n);
         Map<Matrix<double, Dynamic, Dynamic, RowMajor>> matB(b, m, nrhs);
 
-        // 🔴 核心：带列主元 QR（等价 dgelsy）
+        // Column-pivoted QR, equivalent to dgelsy
         ColPivHouseholderQR<MatrixXd> qr(matA);
 
-        // 求解
+        // Solve
         MatrixXd matX = qr.solve(matB);   // n x nrhs
 
-        // ⚠️ 可选：rank 检查（对应 LAPACK rank）
+        // Optional rank check, as LAPACK returns it
         int rank = qr.rank();
         // printf("Rank = %d\n", rank);
 
@@ -42,7 +42,7 @@ extern "C" {
         // LU factorization (partial pivoting)
         PartialPivLU<MatrixXd> lu(matA);
 
-        // 直接求逆（不要做 isInvertible 检查）
+        // Invert directly, without an invertibility check
         MatrixXd matInv = lu.inverse();
 
         // Copy to output
@@ -61,7 +61,7 @@ extern "C" {
         // Map row-major input
         Map<Matrix<double, Dynamic, Dynamic, RowMajor>> matA(A, n, n);
 
-        // NaN check（保留原逻辑）
+        // Keep the original NaN check
         for (int i = 0; i < n * n; i++) {
             if (A[i] != A[i]) {
                 printf("[dgeev_driver] Error: nan encountered\n");
@@ -69,10 +69,10 @@ extern "C" {
             }
         }
 
-        // 🔴 EigenSolver（等价 dgeev）
+        // EigenSolver, equivalent to dgeev
         EigenSolver<MatrixXd> es(matA, /* computeEigenvectors = */ true);
 
-        // ⚠️ Eigen 有 info()
+        // Eigen reports failure through info()
         if (es.info() != Success) {
             printf("[dgeev_driver] Eigen decomposition failed\n");
             return 0;
@@ -86,11 +86,11 @@ extern "C" {
         for (int i = 0; i < n; i++) {
             std::complex<double> lambda = eigenvalues(i);
 
-            // 🔴 等价 wi[i] == 0
+            // Same test as wi[i] == 0
             if (std::abs(lambda.imag()) < 1e-12) {
                 eval[count] = lambda.real();
 
-                // 取对应特征向量（实部）
+                // Take the matching eigenvector, real part
                 for (int j = 0; j < n; j++) {
                     evec[count * n + j] = eigenvectors(j, i).real();
                 }
@@ -111,11 +111,11 @@ extern "C" {
         assert(R != nullptr);
         assert(Q != nullptr);
 
-        // Map 输入（row-major）
+        // Map row-major input
         Map<Matrix<double, Dynamic, Dynamic, RowMajor>> matA(A, m, n);
 
         // =========================
-        // Step 1: A^T 做 QR
+        // Step 1: QR of A^T
         // =========================
         MatrixXd AT = matA.transpose();   // n x m
 
@@ -124,16 +124,16 @@ extern "C" {
         // Q_t (n x n)
         MatrixXd Qt = qr.householderQ();
 
-        // R_t (n x m) —— 只取上三角
+        // R_t (n x m), upper triangle only
         MatrixXd Rt = qr.matrixQR().topRows(n)
                             .template triangularView<Upper>();
 
         // =========================
-        // Step 2: 构造 R = Rt^T
+        // Step 2: build R = Rt^T
         // =========================
         MatrixXd Rmat = Rt.transpose();   // m x n
 
-        // 强制成“右上三角”（完全对齐你原代码）
+        // Keep R upper triangular, as the original code does
         for (int i = 0; i < m; i++) {
             for (int j = 0; j < n; j++) {
                 if (j < i)
@@ -144,7 +144,7 @@ extern "C" {
         }
 
         // =========================
-        // Step 3: 构造 Q = Qt^T
+        // Step 3: build Q = Qt^T
         // =========================
         MatrixXd Qmat = Qt.transpose();   // n x n
 
@@ -155,7 +155,7 @@ extern "C" {
         }
 
         // =========================
-        // （可选）数值验证（建议你调试时打开）
+        // Optional numeric check; enable it when debugging
         // =========================
         /*
         MatrixXd Rm = Map<Matrix<double, Dynamic, Dynamic, RowMajor>>(R, m, n);
@@ -183,7 +183,7 @@ extern "C" {
             S[i] = sing_vals(i);
         }
 
-        // ✅ 保持原接口语义（最安全版本）
+        // Keep the original interface: U = Ue
         // U = Ue
         for (int i = 0; i < m; i++) {
             for (int j = 0; j < m; j++) {
@@ -204,7 +204,7 @@ extern "C" {
     void dgesv_driver(int n, double *A, double *b, double *x) {
         assert(A && b && x);
 
-        // 将 row-major C 数组转换为 Eigen 矩阵
+        // Convert the row-major C array to an Eigen matrix
         Eigen::MatrixXd matA(n, n);
         Eigen::VectorXd vecb(n);
 
@@ -215,7 +215,7 @@ extern "C" {
             }
         }
 
-        // 求解线性系统 A x = b
+        // Solve the linear system A x = b
         Eigen::FullPivLU<Eigen::MatrixXd> lu(matA);
         if (!lu.isInvertible()) {
             printf("[dgesv_driver] Warning: matrix is singular or nearly singular\n");
@@ -223,7 +223,7 @@ extern "C" {
 
         Eigen::VectorXd vecx = lu.solve(vecb);
 
-        // 结果写回 C 数组
+        // Copy the result back to the C array
         for (int i = 0; i < n; i++) {
             x[i] = vecx(i);
         }

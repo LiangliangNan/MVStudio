@@ -262,7 +262,7 @@ void MvsViewer::draw_render_panel() {
 // Draws the log text in a child window that takes the space left in the panel.
 // The text wraps at the width of the panel, and the view stays at the last line.
 void MvsViewer::draw_log_panel() {
-    ImGui::Text("Log");
+    ImGui::Text("Log (more details in 'MVStudio.log')");
 
     // the log takes the space that is left in the panel
     const float log_height = ImGui::GetContentRegionAvail().y;
