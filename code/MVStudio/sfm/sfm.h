@@ -213,6 +213,13 @@ namespace sfm {
 			double max_reprojection_error = 16.0,
 			int min_views = 2);
 
+		/* Release the keys and track of a point, clear its views, and mark its
+		 * slot free for a later triangulation. */
+		void release_point(int idx,
+			const std::vector<int> &added_order,
+			std::vector<easy3d::ivec3> &colors,
+			std::vector<ImageKeyVector> &pt_views);
+
 		/* Drop points whose largest ray angle is too small. */
 		int remove_bad_points(int num_points,
 			const std::vector<int> &added_order,
@@ -233,6 +240,7 @@ namespace sfm {
 		std::vector<TrackData>	track_data_;
 		MatchTable				match_table_;
 		TransformHashMap		transforms_;
+		std::vector<int>		free_point_slots_;	// point slots freed by release_point()
 	};
 
 }

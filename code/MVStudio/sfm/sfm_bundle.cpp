@@ -26,6 +26,26 @@ namespace sfm {
 	constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
 
 
+	/* Release the keys and track of a point, clear its views, and mark its slot
+	 * free. A later triangulation can reuse the slot. */
+	void SfM::release_point(int idx,
+		const std::vector<int> &added_order,
+		std::vector<easy3d::ivec3> &colors,
+		std::vector<ImageKeyVector> &pt_views)
+	{
+		for (const ImageKey &view : pt_views[idx]) {
+			Keypoint &key = get_key(added_order[view.first], view.second);
+			key.extra = -1;
+			if (key.track >= 0 && track_data_[key.track].extra == idx)
+				track_data_[key.track].extra = -1;
+		}
+
+		pt_views[idx].clear();
+		colors[idx] = easy3d::ivec3(0x0, 0x0, 0xff);
+		free_point_slots_.push_back(idx);
+	}
+
+
 	/* Runs bundle adjustment on all cameras and points and removes outliers.
 	 * Returns the mean reprojection error in pixels. Updates the cameras, the
 	 * points and pt_views in place. A removed point gets an empty view list, and
@@ -227,23 +247,8 @@ namespace sfm {
 
 			/* Remove outlying points */
 			if (remove_outliers) {
-				for (int i = 0; i < (int)outliers.size(); i++) {
-					const int idx = outliers[i];
-
-					colors[idx] = easy3d::ivec3(0x0, 0x0, 0xff);
-
-					const int num_views = (int)pt_views[idx].size();
-					for (int j = 0; j < num_views; j++) {
-						const int v = pt_views[idx][j].first;
-						const int k = pt_views[idx][j].second;
-
-						/* -2 marks a key of a removed point. -1 means "no point".
-						 * The value stays negative, so the key can join a new track. */
-						get_key(added_order[v], k).extra = -2;
-					}
-
-					pt_views[idx].clear();
-				}
+				for (int i = 0; i < (int)outliers.size(); i++)
+					release_point(outliers[i], added_order, colors, pt_views);
 
 				num_outliers = (int)outliers.size();
 				total_outliers += num_outliers;
@@ -398,8 +403,21 @@ namespace sfm {
 			}
 
 			/* All tests succeeded, so let's add the point. The colour comes
-			 * from the key in the first view of the track. */
-			points[pt_count] = pt;
+			 * from the key in the first view of the track. Reuse a freed slot
+			 * when one exists, so a track can create more than one point over
+			 * time without growing the point arrays. */
+			int pt_idx;
+			if (free_point_slots_.empty()) {
+				pt_idx = pt_count;
+				pt_views.push_back(new_tracks[i]);
+				pt_count++;
+			}
+			else {
+				pt_idx = free_point_slots_.back();
+				free_point_slots_.pop_back();
+				pt_views[pt_idx] = new_tracks[i];
+			}
+			points[pt_idx] = pt;
 
 			const int camera_idx = new_tracks[i][0].first;
 			const int image_idx = added_order[camera_idx];
@@ -408,22 +426,19 @@ namespace sfm {
 			const unsigned char r = get_key(image_idx, key_idx).r;
 			const unsigned char g = get_key(image_idx, key_idx).g;
 			const unsigned char b = get_key(image_idx, key_idx).b;
-			colors[pt_count] = easy3d::ivec3((int)r, (int)g, (int)b);
-
-			pt_views.push_back(new_tracks[i]);
+			colors[pt_idx] = easy3d::ivec3((int)r, (int)g, (int)b);
 
 			/* Set the point index on the keys */
 			for (int j = 0; j < num_views; j++) {
 				const int view_camera = new_tracks[i][j].first;
 				const int view_image = added_order[view_camera];
 				const int view_key = new_tracks[i][j].second;
-				get_key(view_image, view_key).extra = pt_count;
+				get_key(view_image, view_key).extra = pt_idx;
 			}
 
 			const int track_idx = track_idxs[i];
-			track_data_[track_idx].extra = pt_count;
+			track_data_[track_idx].extra = pt_idx;
 
-			pt_count++;
 			num_added++;
 		}
 
@@ -485,16 +500,7 @@ namespace sfm {
 
 			/* Too narrow a triangle: the point may sit at a wrong depth. */
 			if (max_angle * kRadToDeg < 0.5 * option_.ray_angle_threshold) {
-				for (int j = 0; j < num_views; j++) {
-					const int v = pt_views[i][j].first;
-					const int k = pt_views[i][j].second;
-					get_key(added_order[v], k).extra = -1;
-				}
-
-				pt_views[i].clear();
-
-				colors[i] = easy3d::ivec3(0x0, 0x0, 0xff);
-
+				release_point(i, added_order, colors, pt_views);
 				num_pruned++;
 			}
 		}

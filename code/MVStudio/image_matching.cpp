@@ -236,16 +236,22 @@ void ImageMatching::match_key_points() {
 		return;
 	}
 
-	std::unique_ptr<SiftMatchGPU> matcher = std::make_unique<SiftMatchGPU>();
+	int num = (int)image_features.size();
+
+	// The matcher holds one N x N matrix of descriptor dot products on the GPU
+	// (4 bytes per entry). Size it for the image with the most features, and cap it
+	// to keep the memory bounded (about 600 MB at 12288 features). Features past
+	// the cap are not matched. SiftMatchGL also clamps N to the GL texture limit.
+	int max_num_features = 1024;
+	for (const ImageFeature& feature : image_features)
+		max_num_features = std::max(max_num_features, (int)feature.keys.size());
+	const int MAX_MATCH_FEATURES = 12288;
+	max_num_features = std::min(max_num_features, MAX_MATCH_FEATURES);
 
 	//Before initialization, you can choose between GLSL, and CUDA(if compiled). 
 	//matcher->SetLanguage(SiftMatchGPU::SIFTMATCH_CUDA); // +i for the (i+1)-th device
+	std::unique_ptr<SiftMatchGPU> matcher = std::make_unique<SiftMatchGPU>(max_num_features);
 
-	//Set descriptors to match, the first argument must be either 0 or 1
-	//if you want to use more than 4096 or less than 4096
-	//call matcher->SetMaxSift() to change the limit before calling setdescriptor
-
-	int num = (int)image_features.size();
 	// One progress step per image pair: n*(n-1)/2.
 	ProgressLogger progress(num * (num - 1) / 2);
 

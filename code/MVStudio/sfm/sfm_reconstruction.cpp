@@ -47,6 +47,7 @@ namespace file_system = easy3d::file_system;
 		/* Set track pointers to -1 */
 		for (int i = 0; i < (int)track_data_.size(); i++)
 			track_data_[i].extra = -1;
+		free_point_slots_.clear();
 
 		const int num_images = num_of_images();
 		std::vector<int> added_order(num_images, 0);
@@ -153,6 +154,19 @@ namespace file_system = easy3d::file_system;
 				}
 			}
 
+			fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
+		}
+
+		/* Final retriangulation and bundle adjustment. Tracks that were removed
+		 * in the last round, or that were ill-conditioned before all cameras
+		 * existed, get one more chance with the final cameras. */
+		if (!option_.skip_full_bundle && curr_num_pts > 0) {
+			curr_num_pts = bundle_adjust_add_all_new_points(curr_num_pts, curr_num_cameras,
+				added_order, cameras, points, colors, pt_views);
+			run_bundle_adjustment(curr_num_pts, curr_num_cameras, 0, false,
+				cameras, points, added_order, colors, pt_views);
+			remove_bad_points(curr_num_pts,
+				added_order, cameras, points, colors, pt_views);
 			fill_point_cloud(pset, curr_num_pts, points, colors, pt_views);
 		}
 
