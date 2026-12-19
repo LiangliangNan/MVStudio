@@ -38,13 +38,10 @@ namespace file_system = easy3d::file_system;
  *      extraction step and the matching step.
  * @details Avoids reading the .key files back from the disk before matching.
  */
-struct ImageFeature {
+struct ImageMatching::ImageFeature {
 	std::vector<SiftGPU::SiftKeypoint>	keys;         ///< The key points: position, scale, orientation.
 	std::vector<float>			descriptors;  ///< 128 floats per key, in the same order as keys.
 };
-
-/// The keys of every image, in the order of project_->images. Filled by extract_key_points().
-std::vector<ImageFeature>  image_features;
 
 
 /**
@@ -75,16 +72,17 @@ void ImageMatching::apply() {
 	// A header separates the steps in the log.
 	LOG(INFO) << "=== image matching ===" << std::endl;
 
-	image_features.clear();
+	std::vector<ImageFeature> image_features;
 	easy3d::StopWatch w;
 
 	LOG(DETAIL) << "extracting key points..." << std::endl;
-	extract_key_points();
+	if (!extract_key_points(image_features))
+		return;
 	LOG(INFO) << "key points extracted in " << w.elapsed_seconds() << " seconds" << std::endl;
 
 	w.start();
 	LOG(DETAIL) << "matching the images..." << std::endl;
-	match_key_points();
+	match_key_points(image_features);
 	LOG(INFO) << "images matched in " << w.elapsed_seconds() << " seconds" << std::endl;
 }
 
@@ -104,17 +102,17 @@ void ImageMatching::apply() {
  *      remaining steps skip it. A canceled progress stops the loop and leaves the files
  *      that are already written.
  */
-void ImageMatching::extract_key_points() {
+bool ImageMatching::extract_key_points(std::vector<ImageFeature>& image_features) {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
-		return;
+		return false;
 	}
 
 	// The list file is written from the start: it stays in the order of project_->images.
 	std::ofstream output(project_->sfm_list_file.c_str());
 	if (output.fail()) {
 		LOG(ERROR) << "could not write focal length file \'" << project_->sfm_list_file << "\'" << std::endl;
-		return;
+		return false;
 	}
 
 	std::unique_ptr<SiftGPU> sift(CreateNewSiftGPU());
@@ -124,7 +122,7 @@ void ImageMatching::extract_key_points() {
 	// Liangliang: I already have a OpenGL context. Just use it.
 	if (sift->CreateContextGL() == SiftGPU::SIFTGPU_NOT_SUPPORTED) {
 		LOG(ERROR) << "SiftGPU not supported" << std::endl;
-        return;
+		return false;
 	}
 
 	// The SiftGPU options:
@@ -150,17 +148,10 @@ void ImageMatching::extract_key_points() {
 	for (std::size_t i = 0; i < project_->images.size(); ++i) {
 		if (progress.is_canceled()) {
 			image_features.clear();
-			return;
+			return false;
 		}
 		if (project_->images[i].ignored)
 			continue;
-
-		// SiftGPU needs the legacy OpenGL functions; the viewer runs the step inside a
-		// context that has them (see MvsViewer::with_legacy_context()).
-		if (sift->CreateContextGL() == SiftGPU::SIFTGPU_NOT_SUPPORTED) {
-			LOG(ERROR) << "SiftGPU not supported" << std::endl;
-			break;
-		}
 
 		const std::string& name = project_->images[i].file;
 		if (!sift->RunSIFT(name.c_str())) {
@@ -208,6 +199,7 @@ void ImageMatching::extract_key_points() {
 		progress.next();
 	}
 
+	return true;
 }
 
 
@@ -222,7 +214,7 @@ void ImageMatching::extract_key_points() {
  *      The image indices are indices into image_features, that is, into the list file,
  *      not necessarily the indices in project_->images.
  */
-void ImageMatching::match_key_points() {
+void ImageMatching::match_key_points(const std::vector<ImageFeature>& image_features) {
 	if (!project_ || !project_->is_valid()) {
 		LOG(WARNING) << "invalid project" << std::endl;
 		return;
@@ -308,6 +300,4 @@ void ImageMatching::match_key_points() {
 		}
 	}
 
-	// The keys are no longer needed: the match table holds the indices.
-	image_features.clear();
 }

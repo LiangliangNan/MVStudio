@@ -33,20 +33,23 @@ public:
 	void apply();
 
 private:
+	struct ImageFeature;
+
 	/**
 	 * @brief Detects the SIFT key points of every image and writes the .key files.
 	 * @details Also writes the image list file. An image that SiftGPU cannot read is
 	 *      marked as ignored in the project. Images already marked as ignored are skipped,
 	 *      so the key files and the list file keep the same image order.
+	 * @return false when the step cannot run (invalid project, missing context, or I/O failure).
 	 */
-	void extract_key_points();
+	bool extract_key_points(std::vector<ImageFeature>& image_features);
 
 	/**
 	 * @brief Matches the descriptors of every image pair and writes the match table.
 	 * @details Uses the keys kept in memory by extract_key_points(), so the two calls must
 	 *      run in this order, one after the other.
 	 */
-	void match_key_points();
+	void match_key_points(const std::vector<ImageFeature>& image_features);
 
 private:
 	Project*	project_;   ///< The project. Not owned.

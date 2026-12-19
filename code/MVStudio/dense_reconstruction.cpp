@@ -15,7 +15,6 @@ namespace file_system = easy3d::file_system;
 #include "../../3rd_party/cmvs-pmvs/pmvs/option.h"
 
 #include <algorithm>
-#include <cassert>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -84,8 +83,8 @@ DenseReconstruction::~DenseReconstruction() {
 // Read the bundle file of the sparse step, and write every input that PMVS needs.
 //
 // The files it writes, all in <project>/pmvs:
-//   txt/NNNN.txt     one per camera: the 3x4 projection matrix, "CONTOUR" twice, then
-//                    the image size; the camera order is the order of that file
+//   txt/NNNN.txt     one per camera: "CONTOUR" and the 3x4 projection matrix;
+//                    the camera order is the order of that file
 //   list.rd.txt      the images of the cameras that the bundle has, in the same order
 //   bundle.rd.out    the same bundle in the input format again
 //   vis.dat          the visibility of the points: which cameras see each point
@@ -111,7 +110,10 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	const std::string& list_file = project_->sfm_list_file;
 	std::vector<std::string> images;
 	sfm::read_list_file(list_file, images);
-	assert(images.size() > 0);
+	if (images.empty()) {
+		LOG(WARNING) << "empty image list: '" << list_file << "'" << std::endl;
+		return false;
+	}
 
 	// read the bundle file
 	// Each camera has R, t, the focal length in pixels and the two distortion terms.
@@ -119,6 +121,16 @@ bool DenseReconstruction::convert_bundler_to_pmvs() {
 	std::vector<point_t> points;
 	const std::string& bundle_file = project_->sfm_out_file;
 	sfm::read_bundle_file(bundle_file, cameras, points);
+	if (cameras.empty()) {
+		LOG(WARNING) << "no cameras in bundle file: '" << bundle_file << "'" << std::endl;
+		return false;
+	}
+	if (cameras.size() != images.size()) {
+		LOG(WARNING) << "bundle/list mismatch: " << cameras.size() << " cameras for " << images.size() << " images" << std::endl;
+		const std::size_t n = std::min(cameras.size(), images.size());
+		cameras.resize(n);
+		images.resize(n);
+	}
 
 	//////////////////////////////////////////////////////////////////////////
 	// write camera geometry in the PMVS file format 
@@ -197,52 +209,53 @@ bool DenseReconstruction::run_pmvs(easy3d::PointCloud* pset) {
 
 	LOG(INFO) << "=== dense reconstruction ===" << std::endl;
 
-	if (convert_bundler_to_pmvs()) {
-		LOG(INFO) << "running PMVS..." << std::endl;
-		easy3d::StopWatch w;
+	if (!convert_bundler_to_pmvs())
+		return false;
 
-		PMVS3::Soption option;
-		// PMVS prepends the prefix to the option and model file names.
-		option.init(project_->pmvs_dir + "/",
-			file_system::simple_name(project_->pmvs_option_file));
+	LOG(INFO) << "running PMVS..." << std::endl;
+	easy3d::StopWatch w;
 
-		// PMVS shuffles its seeds with rand(). Reset the state so the cloud repeats.
-		srand(1);
+	PMVS3::Soption option;
+	// PMVS prepends the prefix to the option and model file names.
+	option.init(project_->pmvs_dir + "/",
+		file_system::simple_name(project_->pmvs_option_file));
 
-		PMVS3::CfindMatch findMatch;
-		findMatch.init(option);
+	// PMVS shuffles its seeds with rand(). Reset the state so the cloud repeats.
+	srand(1);
 
-		// The text of PMVS has no level, so the log capture sends it to the file and not to
-		// the panel. A failure stops the step and goes to the log with the level error.
-		try {
-			findMatch.run();
-		}
-		catch (const std::exception& e) {
-			LOG(ERROR) << "PMVS failed: " << e.what() << std::endl;
-			return false;
-		}
+	PMVS3::CfindMatch findMatch;
+	findMatch.init(option);
 
-		LOG(INFO) << "PMVS finished in " << w.elapsed_seconds() << " seconds" << std::endl;
-
-		LOG(DETAIL) << "saving results..." << std::endl;
-		w.start();
-		//Liangliang: change if you want to save intermediate results 
-		bool export_patch = true;
-		bool export_pSet = true;
-		// Fill the cloud before write(): write() changes the image indices of the patches.
-		if (pset)
-			patches_to_point_cloud(findMatch, pset);
-
-		// Write dense.patch (the patches), dense.pset (the point set) and dense.ply.
-		findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
-        LOG(DETAIL) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
-		
-		// Save the same cloud as a PLY file, with normals and colors, for other programs.
-		std::string ply_file = project_->pmvs_models_dir + "/dense.ply";
-		if (pset)
-			easy3d::PointCloudIO::save(ply_file, pset);
-		LOG(INFO) << "results saved in " << w.elapsed_seconds() << " seconds" << std::endl;
+	// The text of PMVS has no level, so the log capture sends it to the file and not to
+	// the panel. A failure stops the step and goes to the log with the level error.
+	try {
+		findMatch.run();
 	}
+	catch (const std::exception& e) {
+		LOG(ERROR) << "PMVS failed: " << e.what() << std::endl;
+		return false;
+	}
+
+	LOG(INFO) << "PMVS finished in " << w.elapsed_seconds() << " seconds" << std::endl;
+
+	LOG(DETAIL) << "saving results..." << std::endl;
+	w.start();
+	//Liangliang: change if you want to save intermediate results 
+	bool export_patch = true;
+	bool export_pSet = true;
+	// Fill the cloud before write(): write() changes the image indices of the patches.
+	if (pset)
+		patches_to_point_cloud(findMatch, pset);
+
+	// Write dense.patch (the patches), dense.pset (the point set) and dense.ply.
+	findMatch.write(project_->pmvs_models_dir + "/dense", false, export_patch, export_pSet);
+	LOG(DETAIL) << "MVS intermediate results saved to: " << project_->pmvs_models_dir << std::endl;
+	
+	// Save the same cloud as a PLY file, with normals and colors, for other programs.
+	std::string ply_file = project_->pmvs_models_dir + "/dense.ply";
+	if (pset)
+		easy3d::PointCloudIO::save(ply_file, pset);
+	LOG(INFO) << "results saved in " << w.elapsed_seconds() << " seconds" << std::endl;
 
 	return true;
 }
